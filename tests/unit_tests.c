@@ -10,6 +10,7 @@
 #include "skills.h"
 #include "images.h"
 #include "taskplan.h"
+#include "repomap.h"
 #include "agent.h"
 #include "tools/tools.h"
 #include "ui.h"
@@ -500,6 +501,19 @@ static void test_llm_request(void)
     body = llm_build_request(p, &req);
     after = json_to_string(msgs);
     CHECK_STR(before, after); /* annotations removed again */
+    CHECK(strstr(body, "\"thinking\"") == NULL); /* default: model decides */
+    {
+        char *b2;
+        req.think = LLM_THINK_OFF;
+        b2 = llm_build_request(p, &req);
+        CHECK(strstr(b2, ",\"thinking\":{\"type\":\"disabled\"}") != NULL);
+        free(b2);
+        req.think = LLM_THINK_ON;
+        b2 = llm_build_request(p, &req);
+        CHECK(strstr(b2, "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":") != NULL);
+        free(b2);
+        req.think = LLM_THINK_DEFAULT;
+    }
     parsed = json_parse(body, strlen(body), err, sizeof err);
     CHECK(parsed != NULL);
     CHECK_STR(json_get_str(parsed, "model", ""), "claude-sonnet-5-5");
@@ -522,6 +536,62 @@ static void test_llm_request(void)
     free(before);
     free(after);
     json_free(msgs);
+
+    /* tail_note: volatile block after the tool_results of the last user message,
+       cache breakpoint on the last stored block, history untouched */
+    {
+        const char *src2 =
+            "[{\"role\":\"user\",\"content\":\"do it\"},"
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\","
+            "\"name\":\"bash\",\"input\":{}}]},"
+            "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":"
+            "\"t1\",\"content\":\"ok\"}]}]";
+        json_value *c;
+        char *b1, *b2;
+        p = config_profile(&cfg, "anthropic");
+        msgs = json_parse(src2, strlen(src2), err, sizeof err);
+        req.messages = msgs;
+        req.tail_note = "<plan_status>STEP 1</plan_status>";
+        before = json_to_string(msgs);
+        body = llm_build_request(p, &req);
+        after = json_to_string(msgs);
+        CHECK_STR(before, after);
+        parsed = json_parse(body, strlen(body), err, sizeof err);
+        CHECK(parsed != NULL);
+        CHECK(json_count(json_get(parsed, "messages")) == 3);
+        c = json_get(json_last(json_get(parsed, "messages")), "content");
+        CHECK(json_count(c) == 2);
+        CHECK_STR(json_get_str(json_at(c, 0), "type", ""), "tool_result");
+        CHECK(json_get(json_at(c, 0), "cache_control") != NULL);
+        CHECK_STR(json_get_str(json_at(c, 1), "type", ""), "text");
+        CHECK_STR(json_get_str(json_at(c, 1), "text", ""), "<plan_status>STEP 1</plan_status>");
+        CHECK(json_get(json_at(c, 1), "cache_control") == NULL);
+        json_free(parsed);
+        /* a different note changes only the tail of the body */
+        req.tail_note = "<plan_status>STEP 2</plan_status>";
+        b2 = llm_build_request(p, &req);
+        b1 = strstr(body, "<plan_status>");
+        CHECK(b1 && strncmp(body, b2, (size_t)(b1 - body)) == 0);
+        free(b2);
+        free(body);
+        /* string content of the last user message becomes a text block + note */
+        json_pop(msgs);
+        json_pop(msgs);
+        p = config_profile(&cfg, "ollama");
+        body = llm_build_request(p, &req);
+        parsed = json_parse(body, strlen(body), err, sizeof err);
+        c = json_get(json_last(json_get(parsed, "messages")), "content");
+        CHECK(json_count(c) == 2);
+        CHECK_STR(json_get_str(json_at(c, 0), "text", ""), "do it");
+        CHECK_STR(json_get_str(json_at(c, 1), "text", ""), "<plan_status>STEP 2</plan_status>");
+        CHECK(strstr(body, "cache_control") == NULL);
+        json_free(parsed);
+        free(body);
+        free(before);
+        free(after);
+        json_free(msgs);
+        req.tail_note = NULL;
+    }
     json_free(tools);
 }
 
@@ -535,7 +605,7 @@ static void test_config(void)
     const char *text =
         "# comment\nprofile = ollama\nmode=auto\nollama.base_url = http://10.0.0.2:11434/\n"
         "ollama.model=qwen\nlocal.base_url=http://127.0.0.1:8080\nlocal.model=m\n"
-        "max_turns=7\n";
+        "max_turns=7   # inline comment\nlocal.api_key = abc#def\n";
     config_defaults(&c);
     fd = mkstemp(path);
     CHECK(fd >= 0);
@@ -545,6 +615,7 @@ static void test_config(void)
     CHECK_STR(c.active, "ollama");
     CHECK_STR(c.mode, "auto");
     CHECK(c.max_turns == 7);
+    CHECK_STR(config_profile(&c, "local")->api_key, "abc#def"); /* '#' inside a value stays */
     CHECK_STR(config_profile(&c, "ollama")->base_url, "http://10.0.0.2:11434");
     CHECK_STR(config_profile(&c, "ollama")->model, "qwen");
     CHECK(config_profile(&c, "local") != NULL);
@@ -709,8 +780,123 @@ static void test_tools(void)
         CHECK(tc_now_ms() - t0 < 5000);
     }
     CHECK(run(tool_bash, "{\"command\":\"yes | head -c 100000\"}", &out) == 0);
-    CHECK(strstr(out.p, "truncated") != NULL);
+    CHECK(strstr(out.p, "output condensed") != NULL);
+    CHECK(strstr(out.p, ".tinycode/out/") != NULL);
     CHECK(out.len < 31000);
+    /* condensing keeps head, tail and error lines; full output saved */
+    {
+        buf_t b;
+        char saved[512];
+        int i;
+        size_t flen = 0;
+        char *full;
+        buf_init(&b);
+        for (i = 1; i <= 3000; i++) {
+            if (i == 1500) buf_puts(&b, "src/x.c:12: error: expected ';' before '}'\n");
+            else buf_printf(&b, "compiling file number %d ok\n", i);
+        }
+        CHECK(tool_condense(&b, 4000, 10, 20, saved, sizeof saved) == 1);
+        CHECK(strstr(b.p, "compiling file number 1 ok") != NULL);
+        CHECK(strstr(b.p, "compiling file number 3000 ok") != NULL);
+        CHECK(strstr(b.p, "error: expected ';'") != NULL);
+        CHECK(strstr(b.p, "compiling file number 1498 ok") != NULL); /* context */
+        CHECK(strstr(b.p, "compiling file number 700 ok") == NULL);
+        CHECK(strstr(b.p, "lines omitted") != NULL);
+        CHECK(b.len <= 4400);
+        full = tc_read_file(saved, &flen);
+        CHECK(full && strstr(full, "compiling file number 700 ok") != NULL);
+        free(full);
+        buf_reset(&b);
+        buf_puts(&b, "short\n");
+        CHECK(tool_condense(&b, 4000, 10, 20, saved, sizeof saved) == 0);
+        CHECK(strcmp(b.p, "short\n") == 0 && saved[0] == 0);
+        buf_free(&b);
+    }
+    /* tool groups (phase tools) */
+    {
+        json_value *all = tools_json(0), *some = tools_json_for(TOOLS_TASKS, "read,bash");
+        const json_value *t;
+        int has_write = 0, has_bash = 0, has_upd = 0, has_conf = 0;
+        CHECK(tool_in_groups("write_file", "read,write") == 1);
+        CHECK(tool_in_groups("edit_file", "read,bash") == 0);
+        CHECK(tool_in_groups("web_fetch", "read,write,bash") == 0);
+        CHECK(tool_in_groups("web_fetch", "web") == 1);
+        CHECK(tool_in_groups("grep", "read") == 1);
+        CHECK(tool_in_groups("bash", "") == 1);
+        CHECK(tool_in_groups("update_step", "read") == 1); /* not a built-in */
+        CHECK(tool_in_groups("edit_file", "read,edit_file") == 1); /* by name */
+        for (t = some->u.kids.head; t; t = t->next) {
+            const char *n = json_get_str(t, "name", "");
+            if (!strcmp(n, "write_file")) has_write = 1;
+            if (!strcmp(n, "bash")) has_bash = 1;
+            if (!strcmp(n, "update_step")) has_upd = 1;
+            if (!strcmp(n, "confirm_plan")) has_conf = 1;
+        }
+        CHECK(!has_write && has_bash && has_upd && !has_conf);
+        CHECK(json_count(some) < json_count(all));
+        json_free(all);
+        json_free(some);
+        some = tools_json(TOOLS_TASKS | TOOLS_CHECKPOINT);
+        has_conf = 0;
+        for (t = some->u.kids.head; t; t = t->next)
+            if (!strcmp(json_get_str(t, "name", ""), "confirm_plan")) has_conf = 1;
+        CHECK(has_conf);
+        json_free(some);
+    }
+    /* (tools: ...) template flag */
+    {
+        phase_t ph[4];
+        int n = tplan_parse_phases("## Phases\n- env: Env - check. (tools: read, bash)\n"
+                                   "- impl: Impl - code.\n  more text (tools: read,write)\n"
+                                   "- docs: Docs - write.\n", ph, 4);
+        CHECK(n == 3);
+        CHECK(strcmp(ph[0].tools, "read,bash") == 0);
+        CHECK(strstr(ph[0].desc, "tools") == NULL);
+        CHECK(strcmp(ph[1].tools, "read,write") == 0);
+        CHECK(ph[2].tools[0] == 0);
+        n = tplan_parse_phases(tplan_builtin_template("bugfix"), ph, 4);
+        CHECK(n == 4 && strcmp(ph[0].tools, "read,bash") == 0 && ph[2].tools[0] == 0);
+    }
+    /* repo map */
+    {
+        const char *src;
+        buf_t b;
+        buf_init(&b);
+        src = "#include <x.h>\nstatic int helper(void)\n{\n"
+              "int api_call(int a,\n    int b)\n{\n    if (a) foo(b);\n}\n"
+              "int proto(void);\n";
+        CHECK(repomap_symbols("c", src, strlen(src), 1, -1, &b) == 2);
+        CHECK(strstr(b.p, "helper:2") && strstr(b.p, "api_call:4") && !strstr(b.p, "proto"));
+        buf_reset(&b);
+        src = "static int helper(void)\n{\nint api_call(void)\n";
+        CHECK(repomap_symbols("c", src, strlen(src), 0, 5, &b) == 1);
+        CHECK(strcmp(b.p, "api_call") == 0);
+        buf_reset(&b);
+        src = "import os\nclass Foo:\n    def bar(self):\n"
+                              "def main():\n    x = 1\n";
+        CHECK(repomap_symbols("py", src, strlen(src), 0, -1, &b) == 3);
+        CHECK(strcmp(b.p, "Foo, bar, main") == 0);
+        buf_reset(&b);
+        src = "export async function load() {}\nexport class A {}\n"
+                              "const x = 1\nexport const y = 2\n";
+        CHECK(repomap_symbols("ts", src, strlen(src), 0, -1, &b) == 3);
+        CHECK(strcmp(b.p, "load, A, y") == 0);
+        buf_reset(&b);
+        src = "func (s *Srv) Run() error {\nfunc main() {\ntype T struct{}\n";
+        CHECK(repomap_symbols("go", src, strlen(src), 0, -1, &b) == 3);
+        CHECK(strcmp(b.p, "Run, main, T") == 0);
+        buf_reset(&b);
+        /* whole tree: vendor and .gitignore'd dirs are skipped */
+        tc_mkdirs_for("rm/src/a.c"); tc_write_file("rm/src/a.c", "int alpha(void)\n{\n}\n", strlen("int alpha(void)\n{\n}\n"));
+        tc_mkdirs_for("rm/vendor/v.c"); tc_write_file("rm/vendor/v.c", "int vend(void)\n{\n}\n", strlen("int vend(void)\n{\n}\n"));
+        tc_mkdirs_for("rm/gen/g.c"); tc_write_file("rm/gen/g.c", "int gen(void)\n{\n}\n", strlen("int gen(void)\n{\n}\n"));
+        tc_mkdirs_for("rm/.gitignore"); tc_write_file("rm/.gitignore", "gen/\n", strlen("gen/\n"));
+        tc_mkdirs_for("rm/README.md"); tc_write_file("rm/README.md", "# x\n", strlen("# x\n"));
+        CHECK(repomap_build("rm", "", 10000, 1, &b) == 1);
+        CHECK(strstr(b.p, "src/a.c: alpha:1") != NULL);
+        CHECK(strstr(b.p, "vend") == NULL && strstr(b.p, "gen") == NULL);
+        buf_free(&b);
+    }
     CHECK(run(tool_bash, "{\"command\":\"pwd\"}", &out) == 0);
     CHECK(strstr(out.p, strrchr(dir, '/') + 1) != NULL);
 
@@ -932,6 +1118,17 @@ static void test_images(void)
     CHECK(system(text) == 0);
 }
 
+static const char *CLASSIC_TEMPLATE =
+    "## Phases\n"
+    "- environment: Environment check - verify the tools the task needs (compiler, build\n"
+    "  tool, interpreter, libraries) and their versions.\n"
+    "- analysis: Analysis of the current state - inspect the project. (review)\n"
+    "- design: Solution design - decide the structure. (review)\n"
+    "- implementation: Implementation - small steps.\n"
+    "- build: Build - build it.\n"
+    "- tests: Tests - test it.\n"
+    "- docs?: Documentation - README.\n";
+
 static void test_taskplan(void)
 {
     char err[1024], dir[] = "/tmp/tc_tp_XXXXXX", path[300];
@@ -1032,7 +1229,7 @@ static void test_taskplan(void)
     /* phases from the template are enforced */
     {
         phase_t ph[TPLAN_MAX_PHASES];
-        int np = tplan_parse_phases(tplan_default_template(), ph, TPLAN_MAX_PHASES);
+        int np = tplan_parse_phases(CLASSIC_TEMPLATE, ph, TPLAN_MAX_PHASES);
         tplan_t *t3;
         CHECK(np == 7);
         CHECK_STR(ph[0].key, "environment");
@@ -1049,8 +1246,7 @@ static void test_taskplan(void)
         json_free(in);
         in = J("{\"title\":\"T\",\"steps\":[{\"phase\":\"tests\",\"title\":\"a\",\"done_when\":\"x\"},"
                "{\"phase\":\"environment\",\"title\":\"b\",\"done_when\":\"y\"}]}");
-        CHECK(tplan_from_input(t3, in, ph, np, err, sizeof err) != 0);
-        CHECK(strstr(err, "Order the steps by phase") != NULL);
+        CHECK(tplan_from_input(t3, in, ph, np, err, sizeof err) != 0); /* analysis missing */
         json_free(in);
         in = J("{\"title\":\"T\",\"steps\":[{\"phase\":\"magic\",\"title\":\"a\",\"done_when\":\"x\"},"
                "{\"title\":\"b\",\"done_when\":\"y\"}]}");
@@ -1086,6 +1282,120 @@ static void test_taskplan(void)
         json_free(j);
         tplan_free(t3);
     }
+    /* checkpoints after (review) phases, revise_plan, diff, confirm */
+    {
+        phase_t ph[TPLAN_MAX_PHASES];
+        int np = tplan_parse_phases(CLASSIC_TEMPLATE, ph, TPLAN_MAX_PHASES);
+        tplan_t *t4 = tplan_new(), *t5;
+        json_value *steps;
+        CHECK(ph[1].review && ph[2].review && !ph[0].review && !ph[3].review);
+        CHECK(strstr(ph[1].desc, "(review)") == NULL);
+        in = J("{\"title\":\"C\",\"steps\":["
+               "{\"phase\":\"environment\",\"title\":\"e\",\"done_when\":\"x\"},"
+               "{\"phase\":\"analysis\",\"title\":\"a1\",\"done_when\":\"x\"},"
+               "{\"phase\":\"analysis\",\"title\":\"a2\",\"done_when\":\"x\"},"
+               "{\"phase\":\"design\",\"title\":\"d\",\"done_when\":\"x\"},"
+               "{\"phase\":\"implementation\",\"title\":\"i1\",\"done_when\":\"x\"},"
+               "{\"phase\":\"implementation\",\"title\":\"i2\",\"done_when\":\"x\"},"
+               "{\"phase\":\"build\",\"title\":\"b\",\"done_when\":\"x\"},"
+               "{\"phase\":\"tests\",\"title\":\"t\",\"done_when\":\"x\"}]}");
+        CHECK(tplan_from_input(t4, in, ph, np, err, sizeof err) == 0);
+        json_free(in);
+        CHECK(tplan_update(t4, 1, "done", "cc ok", err, sizeof err) == 0);
+        CHECK(!t4->review_pending); /* environment has no checkpoint */
+        CHECK(tplan_update(t4, 2, "done", "found parser.c", err, sizeof err) == 0);
+        CHECK(!t4->review_pending); /* a2 still open */
+        CHECK(tplan_update(t4, 3, "done", "uses make", err, sizeof err) == 0);
+        CHECK(t4->review_pending);
+        CHECK_STR(t4->review_phase, "analysis");
+        CHECK(tplan_update(t4, 4, "in_progress", NULL, err, sizeof err) != 0);
+        CHECK(strstr(err, "call confirm_plan") != NULL);
+        buf_init(&b);
+        tplan_render_prompt(t4, &b);
+        CHECK(strstr(b.p, "CHECKPOINT after phase") != NULL);
+        CHECK(strstr(b.p, "- 2. a1: found parser.c") != NULL);
+        CHECK(strstr(b.p, "\nCURRENT STEP 4") == NULL);
+        buf_free(&b);
+        /* review state survives save/load */
+        j = tplan_to_json(t4);
+        t5 = tplan_from_json(j, err, sizeof err);
+        CHECK(t5 && t5->review_pending && t5->phases[1].review);
+        json_free(j);
+        tplan_free(t5);
+        /* skip + edit + revise */
+        CHECK(tplan_update(t4, 6, "skipped", "merged into i1", err, sizeof err) == 0);
+        steps = J("[{\"phase\":\"tests\",\"title\":\"t\",\"done_when\":\"x\"}]");
+        CHECK(tplan_revise(t4, steps, err, sizeof err) != 0); /* would drop design etc. */
+        CHECK(strstr(err, "required phase") != NULL);
+        json_free(steps);
+        steps = J("[{\"phase\":\"environment\",\"title\":\"late\",\"done_when\":\"x\"}]");
+        CHECK(tplan_revise(t4, steps, err, sizeof err) != 0); /* before a started phase */
+        json_free(steps);
+        steps = J("[{\"phase\":\"design\",\"title\":\"Design parser API\",\"done_when\":\"api.h\"},"
+                  "{\"phase\":\"implementation\",\"title\":\"Rewrite parser\",\"done_when\":\"compiles\"},"
+                  "{\"phase\":\"build\",\"title\":\"b\",\"done_when\":\"x\"},"
+                  "{\"phase\":\"tests\",\"title\":\"t\",\"done_when\":\"x\"}]");
+        CHECK(tplan_revise(t4, steps, err, sizeof err) == 0);
+        json_free(steps);
+        CHECK(t4->n == 8); /* 3 done + 1 skipped kept + 4 new */
+        CHECK(strcmp(t4->steps[4].title, "Rewrite parser") == 0 || strcmp(t4->steps[5].title, "Rewrite parser") == 0);
+        CHECK(strcmp(t4->steps[3].phase, "design") == 0); /* sorted by phase */
+        CHECK(tplan_step(t4, 9) && strcmp(tplan_step(t4, 9)->title, "Design parser API") == 0);
+        buf_init(&b);
+        CHECK(tplan_diff(t4, &b) > 0);
+        CHECK(strstr(b.p, "+ 9. Design parser API") != NULL);
+        CHECK(strstr(b.p, "- 4. d (removed)") != NULL);
+        CHECK(strstr(b.p, "- 6. i2 (skipped: merged into i1)") != NULL);
+        buf_free(&b);
+        tplan_confirm(t4);
+        CHECK(!t4->review_pending);
+        CHECK(tplan_update(t4, 9, "in_progress", NULL, err, sizeof err) == 0);
+        tplan_free(t4);
+    }
+    /* journal */
+    {
+        tplan_t *t6 = tplan_new(), *t7;
+        int i;
+        in = J("{\"title\":\"J\",\"steps\":[{\"title\":\"one\",\"done_when\":\"x\"},"
+               "{\"title\":\"two\",\"done_when\":\"y\"}]}");
+        CHECK(tplan_from_input(t6, in, NULL, 0, err, sizeof err) == 0);
+        json_free(in);
+        tplan_log(t6, "wrote a.c");          /* pending current step still gets it */
+        CHECK(tplan_update(t6, 1, "in_progress", NULL, err, sizeof err) == 0);
+        tplan_log(t6, "ran `make` -> exit 0");
+        tplan_log(t6, "ran `make` -> exit 0"); /* repeat ignored */
+        tplan_note(t6, "parser is in src/p.c\nsecond line");
+        buf_init(&b);
+        tplan_render_prompt(t6, &b);
+        CHECK(strstr(b.p, "<journal>\n1. one\n   did: wrote a.c; ran `make` -> exit 0\n") != NULL);
+        CHECK(strstr(b.p, "[step 1] parser is in src/p.c second line") != NULL);
+        CHECK(strstr(b.p, "plan_note") != NULL);
+        buf_free(&b);
+        CHECK(tplan_update(t6, 1, "done", "built", err, sizeof err) == 0);
+        for (i = 0; i < 10; i++) {
+            char e[32];
+            snprintf(e, sizeof e, "read f%d.c", i);
+            tplan_log(t6, e);
+        }
+        buf_init(&b);
+        tplan_render_prompt(t6, &b);
+        CHECK(strstr(b.p, "1. one - built\n   did: wrote a.c") != NULL);
+        CHECK(strstr(b.p, "2. two\n   did: read f0.c") != NULL); /* active/pending: all */
+        buf_reset(&b);
+        tplan_render_md(t6, &b);
+        CHECK(strstr(b.p, "  - Log:\n    - wrote a.c\n") != NULL);
+        CHECK(strstr(b.p, "## Notes\n\n- [step 1] parser") != NULL);
+        buf_free(&b);
+        j = tplan_to_json(t6);
+        t7 = tplan_from_json(j, err, sizeof err);
+        CHECK(t7 && t7->notes && strstr(t7->notes, "parser") != NULL);
+        CHECK(t7 && t7->steps[0].log && strstr(t7->steps[0].log, "ran `make`") != NULL);
+        json_free(j);
+        tplan_free(t7);
+        for (i = 0; i < 200; i++) tplan_log(t6, "read some/fairly/long/path/to/a/source/file.c xx");
+        CHECK(strlen(t6->steps[1].log) <= 1500);
+        tplan_free(t6);
+    }
     {
         const char *src;
         char *t, *oldhome = getenv("HOME") ? xstrdup(getenv("HOME")) : NULL;
@@ -1095,6 +1405,375 @@ static void test_taskplan(void)
         if (oldhome) { setenv("HOME", oldhome, 1); free(oldhome); }
         CHECK(t && strstr(t, "Environment check") != NULL);
         free(t);
+    }
+}
+
+static void test_sdlc(void)
+{
+    phase_t ph[TPLAN_MAX_PHASES], sg[TPLAN_MAX_STAGES];
+    int np = tplan_parse_phases(tplan_default_template(), ph, TPLAN_MAX_PHASES);
+    int ns = tplan_parse_stages(tplan_default_template(), sg, TPLAN_MAX_STAGES);
+    char err[1024];
+    tplan_t *tp, *t2;
+    json_value *in, *j;
+    buf_t b;
+    step_t *st;
+    const char *reqs =
+        "\"requirements\":[{\"id\":\"R1\",\"text\":\"add\",\"acceptance\":\"./c 2 + 3 prints 5\"},"
+        "{\"id\":\"R2\",\"text\":\"div0\",\"acceptance\":\"./c 1 / 0 exits 1\"}]";
+    const char *prep =
+        "\"steps\":[{\"phase\":\"environment\",\"title\":\"env\",\"done_when\":\"cc ok\"},"
+        "{\"phase\":\"analysis\",\"title\":\"ana\",\"done_when\":\"read\"},"
+        "{\"phase\":\"design\",\"title\":\"des\",\"done_when\":\"decided\"},"
+        "{\"phase\":\"docs\",\"title\":\"readme\",\"done_when\":\"README.md\"}]";
+    char txt[4000];
+
+    CHECK(np == 7 && ns == 4);
+    CHECK_STR(ph[1].doc, "analysis");
+    CHECK_STR(ph[1].sections, "Current state; Relevant files; Constraints and risks");
+    CHECK(strstr(ph[1].desc, "(doc") == NULL && ph[1].review);
+    CHECK_STR(ph[2].doc, "design");
+    CHECK(ph[3].iterative && ph[4].verify && ph[5].optional && ph[6].optional);
+    CHECK_STR(ph[3].key, "iterations");
+    CHECK_STR(sg[0].key, "implement");
+    CHECK(sg[1].run && sg[2].run && sg[3].readcode && !sg[0].run);
+
+    /* validation */
+    tp = tplan_new();
+    tplan_set_stages(tp, sg, ns);
+    snprintf(txt, sizeof txt, "{\"title\":\"C\",%s,\"iterations\":[{\"title\":\"ops\",\"covers\":[\"R1\"]}]}", prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) != 0);
+    CHECK(strstr(err, "Missing 'requirements'") != NULL);
+    json_free(in);
+    snprintf(txt, sizeof txt, "{\"title\":\"C\",%s,%s,\"iterations\":[{\"title\":\"ops\",\"covers\":[\"R1\"]}]}", reqs, prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) != 0);
+    CHECK(strstr(err, "Requirement R2") != NULL && strstr(err, "not covered") != NULL);
+    json_free(in);
+    snprintf(txt, sizeof txt, "{\"title\":\"C\",%s,%s,\"iterations\":[{\"title\":\"ops\",\"covers\":[\"R9\"]}]}", reqs, prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) != 0);
+    CHECK(strstr(err, "unknown requirement \"R9\"") != NULL);
+    json_free(in);
+    snprintf(txt, sizeof txt, "{\"title\":\"C\",%s,\"steps\":[{\"phase\":\"iterations\",\"title\":\"x\",\"done_when\":\"y\"}],"
+             "\"iterations\":[{\"title\":\"ops\",\"covers\":[\"R1\",\"R2\"]}]}", reqs);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) != 0);
+    CHECK(strstr(err, "generates itself") != NULL);
+    json_free(in);
+    snprintf(txt, sizeof txt, "{\"title\":\"C\",%s,%s}", reqs, prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) != 0);
+    CHECK(strstr(err, "Missing 'iterations'") != NULL);
+    json_free(in);
+
+    /* valid plan: docs step listed before iterations is moved to its phase */
+    snprintf(txt, sizeof txt, "{\"title\":\"Calc\",%s,%s,\"iterations\":["
+             "{\"title\":\"Basic ops\",\"covers\":[\"R1\"],\"detail\":\"calc.c\",\"test\":\"make test\"},"
+             "{\"title\":\"Errors\",\"covers\":[\"R2\"]}]}", reqs, prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
+    json_free(in);
+    CHECK(tp->n == 3 + 8 + 1 + 1); /* prep + 2x4 stages + verify + docs */
+    CHECK(tp->nreq == 2 && tp->niters == 2);
+    CHECK_STR(tp->steps[3].title, "Implement: Basic ops");
+    CHECK_STR(tp->steps[3].detail, "calc.c");
+    CHECK(tp->steps[3].iter == 1 && !strcmp(tp->steps[3].covers, "R1"));
+    CHECK_STR(tp->steps[5].stage, "test");
+    CHECK(strstr(tp->steps[5].done_when, "tests pass: make test") != NULL);
+    CHECK_STR(tp->steps[7].title, "Implement: Errors");
+    CHECK_STR(tp->steps[11].phase, "verification");
+    CHECK_STR(tp->steps[12].title, "readme");
+
+    /* rendering */
+    buf_init(&b);
+    tplan_render_md(tp, &b);
+    CHECK(strstr(b.p, "## Requirements (0/2 verified)") != NULL);
+    CHECK(strstr(b.p, "- [ ] **R1** add\n  - Acceptance: ./c 2 + 3 prints 5") != NULL);
+    CHECK(strstr(b.p, "### Iteration 1: Basic ops (R1)") != NULL);
+    buf_reset(&b);
+    tplan_render_term(tp, &b, 0);
+    CHECK(strstr(b.p, "requirements 0/2 verified") != NULL);
+    CHECK(strstr(b.p, "Iteration 2: Errors") != NULL);
+    buf_free(&b);
+
+    /* analysis/design must write their documents (only checked with a plan file) */
+    {
+        char dir[] = "/tmp/tc_doc_XXXXXX", dp[300];
+        CHECK(mkdtemp(dir) != NULL);
+        snprintf(tp->path_json, sizeof tp->path_json, "%s/calc.json", dir);
+        tplan_doc_path(tp, &tp->phases[1], dp, sizeof dp);
+        CHECK(strstr(dp, "/calc.analysis.md") != NULL);
+        CHECK(tplan_update(tp, 1, "done", "ok", err, sizeof err) == 0);
+        CHECK(tplan_update(tp, 2, "done", "empty dir", err, sizeof err) != 0);
+        CHECK(strstr(err, "write its document first") != NULL);
+        CHECK(tc_write_file(dp, "# A\n## Current state\nempty, nothing else here at all......\n", 58) == 0);
+        CHECK(tplan_update(tp, 2, "done", "empty dir", err, sizeof err) != 0);
+        CHECK(strstr(err, "Missing: \"## Relevant files\", \"## Constraints and risks\"") != NULL);
+        {
+            const char *full = "# Analysis\n## Current state\nEmpty directory.\n## Relevant files\n"
+                               "none\n## Constraints and risks\nnone known, only cc available\n";
+            CHECK(tc_write_file(dp, full, strlen(full)) == 0);
+        }
+        CHECK(tplan_update(tp, 2, "done", "empty dir", err, sizeof err) == 0);
+        tp->path_json[0] = 0; /* the rest of the test runs without documents */
+        snprintf(dp, sizeof dp, "rm -rf '%s'", dir);
+        CHECK(system(dp) == 0);
+    }
+    tplan_confirm(tp); /* analysis checkpoint */
+    CHECK(tplan_update(tp, 3, "done", "files decided", err, sizeof err) == 0);
+    tplan_confirm(tp);
+    CHECK(tplan_update(tp, 4, "in_progress", NULL, err, sizeof err) == 0);
+    tplan_log(tp, "wrote calc.c");
+    tplan_log(tp, "wrote Makefile");
+    CHECK(tplan_update(tp, 4, "done", "written", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 5, "in_progress", NULL, err, sizeof err) == 0);
+    tplan_log(tp, "ran `make` -> exit 2");
+    CHECK(tplan_update(tp, 5, "done", "built", err, sizeof err) != 0);
+    CHECK(strstr(err, "needs a successful command") != NULL);
+    tplan_log(tp, "ran `make` -> exit 0");
+    CHECK(tplan_update(tp, 5, "done", "built", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 6, "in_progress", NULL, err, sizeof err) == 0);
+    tplan_log(tp, "wrote test.sh");
+    tplan_log(tp, "ran `make test` -> exit 0");
+    CHECK(tplan_update(tp, 6, "done", "tests pass", err, sizeof err) == 0);
+
+    /* review: must read every changed file, rerun after own edits */
+    CHECK(tplan_update(tp, 7, "in_progress", NULL, err, sizeof err) == 0);
+    buf_init(&b);
+    tplan_render_prompt(tp, &b);
+    CHECK(strstr(b.p, "Files changed in this iteration (read every one of them): calc.c Makefile test.sh") != NULL);
+    CHECK(strstr(b.p, "Stage: Code review") != NULL);
+    CHECK(strstr(b.p, "R1: add (acceptance: ./c 2 + 3 prints 5)") != NULL);
+    buf_free(&b);
+    tplan_log(tp, "read calc.c");
+    CHECK(tplan_update(tp, 7, "done", "looks fine", err, sizeof err) != 0);
+    CHECK(strstr(err, "Makefile test.sh") != NULL);
+    tplan_log(tp, "read Makefile");
+    tplan_log(tp, "read test.sh");
+    tplan_log(tp, "edited calc.c");
+    CHECK(tplan_update(tp, 7, "done", "fixed a bug", err, sizeof err) != 0);
+    CHECK(strstr(err, "Rebuild and rerun") != NULL);
+    tplan_log(tp, "ran `make test` -> exit 0");
+    CHECK(tplan_update(tp, 7, "done", "fixed overflow, tests pass", err, sizeof err) == 0);
+
+    /* revise the remaining iteration */
+    in = J("{\"iterations\":[{\"title\":\"Errors v2\",\"covers\":[\"R2\"],\"test\":\"make test\"}]}");
+    CHECK(tplan_revise(tp, in, err, sizeof err) == 0);
+    json_free(in);
+    CHECK(tp->niters == 3);
+    st = tplan_current(tp);
+    CHECK(st && !strcmp(st->title, "Implement: Errors v2") && st->iter == 3);
+    CHECK_STR(tp->steps[tp->n - 2].phase, "verification"); /* verify step kept, order kept */
+    CHECK_STR(tp->steps[tp->n - 1].title, "readme");
+    in = J("{\"iterations\":[{\"title\":\"x\",\"covers\":[\"R1\"]}]}");
+    CHECK(tplan_revise(tp, in, err, sizeof err) != 0); /* R2 would be uncovered */
+    CHECK(strstr(err, "R2 would no longer be covered") != NULL);
+    json_free(in);
+
+    /* verification: all requirements needed */
+    {
+        int i;
+        for (i = 0; i < tp->n; i++)
+            if (tp->steps[i].iter == 3) {
+                tp->steps[i].status = STEP_SKIPPED;
+            }
+    }
+    st = tplan_current(tp);
+    CHECK(st && !strcmp(st->phase, "verification"));
+    CHECK(tplan_update(tp, st->id, "done", "all ok", err, sizeof err) != 0);
+    CHECK(strstr(err, "R1 (not verified) R2 (not verified)") != NULL);
+    CHECK(tplan_verify_req(tp, "R1", "verified", "", err, sizeof err) != 0);
+    CHECK(tplan_verify_req(tp, "R7", "verified", "x", err, sizeof err) != 0);
+    CHECK(tplan_verify_req(tp, "R1", "verified", "./c 2 + 3 -> 5", err, sizeof err) == 0);
+    CHECK(tplan_verify_req(tp, "R2", "deferred", "out of scope today", err, sizeof err) == 0);
+    CHECK(tplan_reqs_verified(tp) == 2);
+    CHECK(tplan_update(tp, st->id, "done", "all checked", err, sizeof err) == 0);
+
+    /* round trip keeps everything */
+    j = tplan_to_json(tp);
+    t2 = tplan_from_json(j, err, sizeof err);
+    CHECK(t2 && t2->nreq == 2 && t2->niters == 3 && t2->nstages == 4);
+    CHECK(t2 && t2->reqs[0].status == REQ_VERIFIED && !strcmp(t2->reqs[1].evidence, "out of scope today"));
+    CHECK(t2 && t2->stages[3].readcode && t2->phases[3].iterative && t2->phases[4].verify);
+    CHECK(t2 && t2->steps[3].iter == 1 && !strcmp(t2->steps[3].stage, "implement"));
+    json_free(j);
+    tplan_free(t2);
+    tplan_free(tp);
+}
+
+static void test_web_helpers(void)
+{
+    buf_t b;
+    char r[256];
+    const char *html = "<html><head><title>T</title><script>x()</script></head><body>"
+                       "<h2>Head</h2><p>a &amp; b&#33; &#x41;</p><pre>  keep\n  spaces</pre>"
+                       "<!-- hidden --><ul><li>x</li></ul></body></html>";
+    buf_init(&b);
+    html_to_text(html, strlen(html), &b);
+    CHECK(strstr(b.p, "# Head") != NULL);
+    CHECK(strstr(b.p, "a & b! A") != NULL);
+    CHECK(strstr(b.p, "  keep\n  spaces") != NULL);
+    CHECK(strstr(b.p, "- x") != NULL);
+    CHECK(strstr(b.p, "x()") == NULL && strstr(b.p, "hidden") == NULL);
+    buf_reset(&b);
+    url_encode(&b, "a b/c?d=é");
+    CHECK_STR(b.p, "a%20b%2Fc%3Fd%3D%C3%A9");
+    buf_free(&b);
+    CHECK(github_repo_name("antirez/linenoise", r, sizeof r) == 0 && !strcmp(r, "antirez/linenoise"));
+    CHECK(github_repo_name("https://github.com/antirez/linenoise.git", r, sizeof r) == 0 &&
+          !strcmp(r, "antirez/linenoise"));
+    CHECK(github_repo_name("https://github.com/a/b/blob/main/x.c", r, sizeof r) == 0 && !strcmp(r, "a/b"));
+    CHECK(github_repo_name("nope", r, sizeof r) != 0);
+}
+
+static void test_plan_types(void)
+{
+    phase_t ph[TPLAN_MAX_PHASES], sg[TPLAN_MAX_STAGES];
+    int np, ns, i;
+    char err[1024], dir[] = "/tmp/tc_types_XXXXXX", path[300], *oldhome;
+    tplan_t *tp;
+    json_value *in;
+    buf_t b;
+
+    CHECK_STR(tplan_type_name("bug"), "bugfix");
+    CHECK_STR(tplan_type_name("BugFix"), "bugfix");
+    CHECK_STR(tplan_type_name("refaktor"), "refactor");
+    CHECK_STR(tplan_type_name("research"), "research");
+    CHECK_STR(tplan_type_name("feat"), "feature");
+    CHECK(tplan_type_name("nonsense") == NULL);
+
+    /* bugfix template */
+    np = tplan_parse_phases(tplan_builtin_template("bugfix"), ph, TPLAN_MAX_PHASES);
+    CHECK(np == 8);
+    CHECK_STR(ph[1].key, "reproduce");
+    CHECK(ph[1].runfail && !ph[1].run && !strcmp(ph[1].doc, "bug"));
+    CHECK(ph[2].review && !strcmp(ph[2].doc, "rootcause"));
+    CHECK(strstr(ph[2].sections, "All occurrences") != NULL);
+    CHECK(ph[4].repro && ph[4].run && ph[5].run && ph[6].readcode && ph[7].optional);
+    /* research template */
+    np = tplan_parse_phases(tplan_builtin_template("research"), ph, TPLAN_MAX_PHASES);
+    CHECK(np == 5);
+    CHECK_STR(ph[3].doc, "research/{plan}/REPORT.md");
+    CHECK(ph[4].verify && ph[4].sources);
+    /* refactor template */
+    np = tplan_parse_phases(tplan_builtin_template("refactor"), ph, TPLAN_MAX_PHASES);
+    ns = tplan_parse_stages(tplan_builtin_template("refactor"), sg, TPLAN_MAX_STAGES);
+    CHECK(np == 6 && ns == 4);
+    CHECK(ph[1].run && ph[3].iterative && ph[4].verify && ph[4].run);
+    CHECK_STR(sg[0].key, "change");
+
+    /* custom type from ~/.tinycode/plan-templates and the catalogue */
+    CHECK(mkdtemp(dir) != NULL);
+    oldhome = getenv("HOME") ? xstrdup(getenv("HOME")) : NULL;
+    setenv("HOME", dir, 1);
+    snprintf(path, sizeof path, "%s/.tinycode/plan-templates/docs-only.md", dir);
+    tc_mkdirs_for(path);
+    CHECK(tc_write_file(path, "# Docs\nWrite documentation only.\n## Phases\n- write: Write - docs\n", 63) == 0);
+    CHECK_STR(tplan_type_name("docs-only"), "docs-only");
+    buf_init(&b);
+    tplan_types_catalogue(&b);
+    CHECK(strstr(b.p, "- bugfix: fix a bug") != NULL);
+    CHECK(strstr(b.p, "- docs-only: Write documentation only.") != NULL);
+    buf_free(&b);
+    {
+        const char *src;
+        char *t = tplan_template_for("docs-only", &src);
+        CHECK(t && strstr(t, "Write documentation only.") != NULL);
+        free(t);
+        t = tplan_template_for("bugfix", &src);
+        CHECK(t && !strcmp(src, "built-in"));
+        free(t);
+    }
+    if (oldhome) { setenv("HOME", oldhome, 1); free(oldhome); }
+
+    /* bugfix gates: the reproduction must fail, then the same command must pass */
+    np = tplan_parse_phases(tplan_builtin_template("bugfix"), ph, TPLAN_MAX_PHASES);
+    tp = tplan_new();
+    in = J("{\"title\":\"Crash\",\"steps\":["
+           "{\"phase\":\"environment\",\"title\":\"env\",\"done_when\":\"x\"},"
+           "{\"phase\":\"reproduce\",\"title\":\"repro\",\"done_when\":\"fails\"},"
+           "{\"phase\":\"rootcause\",\"title\":\"why\",\"done_when\":\"found\"},"
+           "{\"phase\":\"fix\",\"title\":\"fix\",\"done_when\":\"edited\"},"
+           "{\"phase\":\"verify\",\"title\":\"verify\",\"done_when\":\"passes\"},"
+           "{\"phase\":\"regression\",\"title\":\"test\",\"done_when\":\"test added\"},"
+           "{\"phase\":\"review\",\"title\":\"review\",\"done_when\":\"read\"}]}");
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
+    json_free(in);
+    snprintf(tp->path_json, sizeof tp->path_json, "%s/plans/crash.json", dir);
+    CHECK(tplan_update(tp, 1, "done", "ok", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 2, "in_progress", NULL, err, sizeof err) == 0);
+    snprintf(path, sizeof path, "%s/plans/crash.bug.md", dir);
+    tc_mkdirs_for(path);
+    {
+        const char *d = "# Bug\n## Symptom\ncrash on empty input\n## Expected behaviour\nno crash\n## Reproduction\n./app < /dev/null\n";
+        CHECK(tc_write_file(path, d, strlen(d)) == 0);
+    }
+    tplan_log(tp, "ran `./app < /dev/null` -> exit 0");
+    CHECK(tplan_update(tp, 2, "done", "reproduced", err, sizeof err) != 0);
+    CHECK(strstr(err, "reproduction that FAILS") != NULL);
+    tplan_log(tp, "ran `./app < /dev/null` -> exit 139");
+    CHECK(tplan_update(tp, 2, "done", "segfault reproduced", err, sizeof err) == 0);
+    CHECK_STR(tp->repro, "./app < /dev/null");
+    snprintf(path, sizeof path, "%s/plans/crash.rootcause.md", dir);
+    {
+        const char *d = "# RC\n## Root cause\nNULL deref in parse()\n## All occurrences\nparse.c:10, lex.c:20\n## Fix strategy\ncheck for NULL\n";
+        CHECK(tc_write_file(path, d, strlen(d)) == 0);
+    }
+    CHECK(tplan_update(tp, 3, "done", "null deref", err, sizeof err) == 0);
+    tplan_confirm(tp);
+    CHECK(tplan_update(tp, 4, "in_progress", NULL, err, sizeof err) == 0);
+    tplan_log(tp, "edited parse.c");
+    tplan_log(tp, "edited lex.c");
+    snprintf(path, sizeof path, "wrote %s/plans/crash.notes.md", dir); /* plan docs are ignored */
+    tplan_log(tp, path);
+    CHECK(tplan_update(tp, 4, "done", "both fixed", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 5, "in_progress", NULL, err, sizeof err) == 0);
+    buf_init(&b);
+    tplan_render_prompt(tp, &b);
+    CHECK(strstr(b.p, "Run the reproduction `./app < /dev/null` again") != NULL);
+    buf_free(&b);
+    tplan_log(tp, "ran `make test` -> exit 0");
+    CHECK(tplan_update(tp, 5, "done", "tests pass", err, sizeof err) != 0);
+    CHECK(strstr(err, "exactly `./app < /dev/null`") != NULL);
+    tplan_log(tp, "ran `./app < /dev/null` -> exit 0");
+    CHECK(tplan_update(tp, 5, "done", "repro passes, tests pass", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 6, "in_progress", NULL, err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 6, "done", "added", err, sizeof err) != 0); /* (run) */
+    tplan_log(tp, "wrote tests/empty_input.sh");
+    tplan_log(tp, "ran `make test` -> exit 0");
+    CHECK(tplan_update(tp, 6, "done", "regression test added", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 7, "in_progress", NULL, err, sizeof err) == 0);
+    tplan_log(tp, "read parse.c");
+    CHECK(tplan_update(tp, 7, "done", "ok", err, sizeof err) != 0);
+    CHECK(strstr(err, "lex.c tests/empty_input.sh") != NULL);
+    CHECK(strstr(err, "crash.notes.md") == NULL);
+    tplan_log(tp, "read lex.c");
+    tplan_log(tp, "read tests/empty_input.sh");
+    CHECK(tplan_update(tp, 7, "done", "all good", err, sizeof err) == 0);
+    CHECK(!tplan_is_open(tp) || tplan_current(tp)->phase[0] == 'd');
+    tplan_free(tp);
+
+    /* research: report path in research/<plan>/, answers need sources */
+    np = tplan_parse_phases(tplan_builtin_template("research"), ph, TPLAN_MAX_PHASES);
+    tp = tplan_new();
+    in = J("{\"title\":\"TLS libs\",\"requirements\":[{\"id\":\"Q1\",\"text\":\"Which TLS lib for PPC?\",\"acceptance\":\"named with reasons\"}],"
+           "\"steps\":[{\"phase\":\"scope\",\"title\":\"s\",\"done_when\":\"x\"},{\"phase\":\"sources\",\"title\":\"s\",\"done_when\":\"x\"},"
+           "{\"phase\":\"analysis\",\"title\":\"a\",\"done_when\":\"x\"},{\"phase\":\"report\",\"title\":\"r\",\"done_when\":\"x\"}]}");
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
+    json_free(in);
+    CHECK(tp->n == 5); /* + generated verification step */
+    snprintf(tp->path_json, sizeof tp->path_json, "plans/tls-libs.json");
+    tplan_doc_path(tp, &tp->phases[3], path, sizeof path);
+    CHECK_STR(path, "research/tls-libs/REPORT.md");
+    CHECK(tplan_verify_req(tp, "Q1", "verified", "BearSSL because it is small", err, sizeof err) != 0);
+    CHECK(strstr(err, "needs its source") != NULL);
+    CHECK(tplan_verify_req(tp, "Q1", "verified", "BearSSL, see https://bearssl.org/", err, sizeof err) == 0);
+    tplan_free(tp);
+    for (i = 0; i < 1; i++) {
+        snprintf(path, sizeof path, "rm -rf '%s'", dir);
+        CHECK(system(path) == 0);
     }
 }
 
@@ -1117,6 +1796,9 @@ int main(void)
     test_skills();
     test_images();
     test_taskplan();
+    test_sdlc();
+    test_web_helpers();
+    test_plan_types();
     if (failures) {
         fprintf(stderr, "unit tests: %d of %d checks FAILED\n", failures, checks);
         return 1;

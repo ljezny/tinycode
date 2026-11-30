@@ -45,7 +45,9 @@ static int walk_rec(const char *dir, const char *rel, walk_cb cb, void *ud, int 
             if (stat(full, &st) != 0 || S_ISDIR(st.st_mode)) continue; /* no dir symlinks */
         }
         if (S_ISDIR(st.st_mode)) {
-            if (cb(ud, r, 1)) { closedir(d); return 1; }
+            int cr = cb(ud, r, 1);
+            if (cr == 1) { closedir(d); return 1; }
+            if (cr == 2) continue; /* skip this directory */
             if (walk_rec(full, r, cb, ud, depth + 1)) { closedir(d); return 1; }
         } else if (S_ISREG(st.st_mode)) {
             if (cb(ud, r, 0)) { closedir(d); return 1; }

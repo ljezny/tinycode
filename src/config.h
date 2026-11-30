@@ -17,6 +17,7 @@ typedef struct {
     int detect_context;    /* ask an Ollama server (/api/ps, /api/show) for the limit */
     char context_source[24]; /* "default", "config", "server" */
     char detected_for[160];  /* model the server limit was detected for */
+    char think[8];         /* "model" (default: omit), "auto", "on", "off" */
     double price_in;       /* USD per million input tokens */
     double price_out;      /* USD per million output tokens */
 } profile_t;
@@ -30,7 +31,12 @@ typedef struct {
     int goal_max_turns;    /* continuation nudges while pursuing a /goal */
     int show_thinking;
     int compact_at;
-    int plan_remind;       /* remind about the current step after N tool calls */        /* auto-compact when context use reaches this % */
+    int plan_remind;
+    int web_tools;         /* GitHub / web_fetch tools enabled */
+    char github_token[256];
+    int phase_tools;       /* offer only the tool groups of the current plan phase */
+    char step_context[8];  /* "auto", "keep", "fresh": reset context at plan step ends */
+    int repo_map;          /* put a project map into the system prompt */
     int timeout_ms;        /* network idle timeout */
     char ca_file[1024];
     char plans_dir[512];   /* where /plan writes plans (relative to cwd) */

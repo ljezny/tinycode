@@ -6,8 +6,12 @@
 #include "json.h"
 
 enum { STEP_PENDING, STEP_ACTIVE, STEP_DONE, STEP_SKIPPED, STEP_BLOCKED };
+enum { REQ_PENDING, REQ_VERIFIED, REQ_FAILED, REQ_DEFERRED };
 
-#define TPLAN_MAX_STEPS 60
+#define TPLAN_MAX_STEPS 120
+#define TPLAN_MAX_REQS 40
+#define TPLAN_MAX_STAGES 8
+#define TPLAN_MAX_ITERS 16
 
 #define TPLAN_MAX_PHASES 16
 
@@ -16,7 +20,28 @@ typedef struct {
     char title[96];      /* e.g. "Environment check" */
     char desc[400];
     int optional;        /* "- key?: ..." in the template */
+    int review;          /* "(review)": checkpoint after the phase */
+    int iterative;       /* "(iterative)": steps generated from create_plan iterations */
+    int verify;          /* "(verify)": generated step checking every requirement */
+    int run;             /* "(run)" stage: needs a successful command in the step */
+    int readcode;        /* "(readcode)" stage: code review of the iteration's files */
+    int runfail;         /* "(run-fail)": a command must FAIL in the phase (reproduction) */
+    int repro;           /* "(repro)": the reproduction command must now pass */
+    int sources;         /* "(sources)" on a verify phase: evidence must cite a source */
+    char doc[96];        /* "(doc analysis: A; B)": plans/<plan>.<doc>.md, or a path with
+                            '/' relative to the working directory ({plan} = plan name) */
+    char sections[200];  /* required "## " sections of that document, ';'-separated */
+    char tools[64];      /* "(tools: read, write, bash, web)": tool groups offered while a
+                            step of this phase/stage runs ("" = all) */
 } phase_t;
+
+typedef struct {
+    char id[16];
+    char *text;
+    char *acceptance;
+    int status;
+    char *evidence;
+} req_t;
 
 typedef struct {
     int id;
@@ -26,6 +51,10 @@ typedef struct {
     char *done_when;
     int status;
     char *note;      /* evidence (done) or reason (skipped/blocked) */
+    char *log;       /* journal kept by tinycode: files touched, commands run */
+    int iter;        /* iteration number (1..) for generated iteration steps */
+    char stage[32];  /* iteration stage key (implement, build, test, review...) */
+    char covers[128];/* requirement ids, "R1,R2" */
 } step_t;
 
 typedef struct {
@@ -38,6 +67,18 @@ typedef struct {
     phase_t phases[TPLAN_MAX_PHASES];
     int nphases;
     int next_id;
+    int review_pending;    /* checkpoint: remaining steps must be reviewed */
+    char review_phase[32];
+    json_value *snapshot;  /* open steps when the checkpoint started (for the diff) */
+    char *notes;           /* plan_note entries written by the model */
+    char type[32];         /* plan type (feature, bugfix, research, refactor, custom) */
+    char repro[200];       /* reproduction command (bugfix), as logged in the journal */
+    req_t reqs[TPLAN_MAX_REQS];
+    int nreq;
+    phase_t stages[TPLAN_MAX_STAGES];
+    int nstages;
+    char *iter_titles[TPLAN_MAX_ITERS];
+    int niters;
 } tplan_t;
 
 tplan_t *tplan_new(void);
@@ -49,8 +90,14 @@ void tplan_free(tplan_t *tp);
    Returns 0, or -1 with a model-readable message in err. */
 int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, int nphases,
                      char *err, size_t errlen);
-/* Parse "## Phases" list ("- key: Title - description", "- key?: ..." optional). */
+/* Parse "## Phases" list ("- key: Title - description", "- key?: ..." optional,
+   flags "(review)", "(iterative)", "(verify)"). */
 int tplan_parse_phases(const char *tmpl, phase_t *out, int max);
+/* Parse "## Iteration stages" list (flags "(run)", "(readcode)"). */
+int tplan_parse_stages(const char *tmpl, phase_t *out, int max);
+/* Iteration stages to use when expanding create_plan iterations (call before
+   tplan_from_input). */
+void tplan_set_stages(tplan_t *tp, const phase_t *stages, int n);
 
 json_value *tplan_to_json(const tplan_t *tp);
 tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen);
@@ -77,15 +124,52 @@ int tplan_add(tplan_t *tp, int after, const char *title, const char *detail,
 int tplan_edit(tplan_t *tp, int id, const char *title, const char *detail,
                const char *done_when, char *err, size_t errlen);
 
+/* Replace all pending steps. 'in' is either an array of steps
+   [{phase,title,detail,done_when}] or an object {steps, iterations}. */
+int tplan_revise(tplan_t *tp, const json_value *in, char *err, size_t errlen);
+/* Record the verification result of a requirement. */
+int tplan_verify_req(tplan_t *tp, const char *id, const char *status, const char *evidence,
+                     char *err, size_t errlen);
+int tplan_reqs_verified(const tplan_t *tp); /* verified + deferred */
+/* Changes of the remaining steps since the checkpoint started; returns count. */
+int tplan_diff(const tplan_t *tp, buf_t *out);
+/* Finish the checkpoint. */
+void tplan_confirm(tplan_t *tp);
+
+/* Phase (or iteration stage) definition of a step; NULL if unknown. */
+const phase_t *tplan_step_phase(const tplan_t *tp, const step_t *s);
+
+/* Path of the document a phase writes ("" if none): plans/<plan>.<doc>.md */
+void tplan_doc_path(const tplan_t *tp, const phase_t *ph, char *out, size_t outlen);
+
+/* Journal: tinycode logs actions of the active step; the model adds notes. */
+void tplan_log(tplan_t *tp, const char *entry);
+void tplan_note(tplan_t *tp, const char *text);
+
 void tplan_render_md(const tplan_t *tp, buf_t *out);
 /* Checklist for the terminal; detailed adds detail/done_when/notes. */
 void tplan_render_term(const tplan_t *tp, buf_t *out, int detailed);
-/* Section for the system prompt: compact list + full current step. */
+/* Dynamic plan state (<plan>: list, journal, checkpoint, current step). It
+ * changes on every step, so it is sent at the end of the latest message. */
+void tplan_render_status(tplan_t *tp, buf_t *out);
+/* Static execution rules (stable, part of the system prompt). */
+void tplan_render_rules(buf_t *out);
+/* status + rules (used by tests / one-shot rendering). */
 void tplan_render_prompt(tplan_t *tp, buf_t *out);
 
-/* Plan skeleton template: .tinycode/plan-template.md, ~/.tinycode/plan-template.md,
-   or the built-in default. Returns malloc'd text; *src names the source. */
+/* Plan skeleton template of the feature type (see tplan_template_for). */
 char *tplan_template(const char **src);
 const char *tplan_default_template(void);
+
+/* Plan types. Built-in: feature, bugfix, research, refactor; more from
+   ~/.tinycode/plan-templates/<type>.md or .tinycode/plan-templates/<type>.md. */
+/* Canonical type for a name or alias ("bug" -> "bugfix"); NULL if unknown. */
+const char *tplan_type_name(const char *alias);
+/* Template text for a type: project file, user file, (feature: legacy
+   plan-template.md), built-in. Returns malloc'd text or NULL. */
+char *tplan_template_for(const char *type, const char **src);
+const char *tplan_builtin_template(const char *type);
+/* "- type: description" lines of all available types. */
+void tplan_types_catalogue(buf_t *out);
 
 #endif

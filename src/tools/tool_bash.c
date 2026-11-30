@@ -15,7 +15,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define BASH_OUTPUT_MAX 30000
 #define BASH_COLLECT_MAX (8 * 1024 * 1024)
 
 static void kill_group(pid_t pid)
@@ -128,7 +127,7 @@ int tool_bash(const json_value *in, buf_t *out)
             tc_sleep_ms(20);
         }
     }
-    tool_truncate(&col, BASH_OUTPUT_MAX);
+    tool_condense(&col, tool_output_limit(), 40, 80, NULL, 0);
     buf_append(out, buf_str(&col), col.len);
     if (col.len && col.p[col.len - 1] != '\n') buf_putc(out, '\n');
     buf_free(&col);

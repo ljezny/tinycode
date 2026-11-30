@@ -158,6 +158,8 @@ static int header_line(http_parser *p, char *line)
             tc_strlcpy(p->content_type, val, sizeof p->content_type);
         else if (tc_strcasecmp_prefix(line, "retry-after") && strlen(line) == 11)
             tc_strlcpy(p->retry_after, val, sizeof p->retry_after);
+        else if (tc_strcasecmp_prefix(line, "location") && strlen(line) == 8)
+            tc_strlcpy(p->location, val, sizeof p->location);
     }
     return 0;
 }
@@ -313,9 +315,15 @@ typedef struct {
 static int sink(void *ud, const char *d, size_t n)
 {
     sink_ctx *s = (sink_ctx *)ud;
+    size_t max = s->resp->max_body ? s->resp->max_body : 1024 * 1024;
     if (s->cb && s->p->status >= 200 && s->p->status < 300)
         return s->cb(s->ud, d, n);
-    if (s->resp->body.len < 1024 * 1024) buf_append(&s->resp->body, d, n);
+    if (s->resp->body.len < max) {
+        if (s->resp->body.len + n > max) n = max - s->resp->body.len;
+        buf_append(&s->resp->body, d, n);
+    } else {
+        s->resp->truncated = 1;
+    }
     return 0;
 }
 
@@ -374,6 +382,7 @@ static int do_request(conn_t *c, int reused, const http_url *u, const char *req,
     resp->status = p.status;
     tc_strlcpy(resp->content_type, p.content_type, sizeof resp->content_type);
     tc_strlcpy(resp->retry_after, p.retry_after, sizeof resp->retry_after);
+    tc_strlcpy(resp->location, p.location, sizeof resp->location);
     if (rc != 0 || p.conn_close || !p.done) conn_close(c);
     http_parser_free(&p);
     return rc;
@@ -424,5 +433,70 @@ int http_request(const char *method, const char *url, const char *const *headers
         err[0] = 0;
     }
     buf_free(&req);
+    return rc;
+}
+
+void url_encode(buf_t *out, const char *s)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            buf_putc(out, (char)c);
+        } else {
+            buf_putc(out, '%');
+            buf_putc(out, hex[c >> 4]);
+            buf_putc(out, hex[c & 15]);
+        }
+    }
+}
+
+int http_get_follow(const char *url, const char *const *headers, http_response *resp,
+                    size_t max_body, char *final_url, size_t final_len, int timeout_ms,
+                    char *err, size_t errlen)
+{
+    char cur[2048];
+    int hop, rc = -1;
+    tc_strlcpy(cur, url, sizeof cur);
+    for (hop = 0; hop < 6; hop++) {
+        http_response_free(resp);
+        http_response_init(resp);
+        resp->max_body = max_body;
+        rc = http_request("GET", cur, headers, NULL, 0, NULL, NULL, resp, timeout_ms, err, errlen);
+        if (rc != 0) break;
+        if ((resp->status == 301 || resp->status == 302 || resp->status == 303 ||
+             resp->status == 307 || resp->status == 308) && resp->location[0]) {
+            char next[2048];
+            if (tc_strcasecmp_prefix(resp->location, "http://") ||
+                tc_strcasecmp_prefix(resp->location, "https://")) {
+                tc_strlcpy(next, resp->location, sizeof next);
+            } else if (resp->location[0] == '/' && resp->location[1] == '/') {
+                snprintf(next, sizeof next, "%s%s",
+                         tc_strcasecmp_prefix(cur, "https") ? "https:" : "http:", resp->location);
+            } else {
+                http_url u;
+                if (http_parse_url(cur, &u) != 0) break;
+                if (resp->location[0] == '/')
+                    snprintf(next, sizeof next, "%s://%s:%d%s", u.https ? "https" : "http",
+                             u.host, u.port, resp->location);
+                else {
+                    char base[2048], *sl;
+                    tc_strlcpy(base, cur, sizeof base);
+                    sl = strrchr(base + 8, '/');
+                    if (sl) sl[1] = 0;
+                    snprintf(next, sizeof next, "%s%s", base, resp->location);
+                }
+            }
+            tc_strlcpy(cur, next, sizeof cur);
+            continue;
+        }
+        break;
+    }
+    if (hop >= 6 && rc == 0) {
+        snprintf(err, errlen, "too many redirects");
+        rc = -1;
+    }
+    if (final_url) tc_strlcpy(final_url, cur, final_len);
     return rc;
 }

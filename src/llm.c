@@ -240,6 +240,46 @@ static json_value *cache_ephemeral(void)
     return o;
 }
 
+/* Write the messages array with the volatile note appended as a text block to
+ * (a copy of) the last user message. The history itself is not modified. The
+ * cache breakpoint goes on the last stored block, before the note, so the cached
+ * prefix still matches next turn when this note is gone (prompt caching and the
+ * llama.cpp KV-cache prefix reuse both stay valid). */
+static void write_messages_with_note(buf_t *b, const profile_t *p, const json_value *msgs,
+                                     const char *note)
+{
+    const json_value *k, *last = json_last(msgs);
+    json_value *copy = json_clone(last), *content = json_get(copy, "content"), *nb;
+
+    if (!content || content->type != JSON_ARRAY) {
+        json_value *arr = json_array();
+        const char *text = content ? json_str(content, "") : "";
+        if (*text) { /* empty text blocks are rejected by the API */
+            json_value *tb = json_object();
+            json_set(tb, "type", json_string("text"));
+            json_set(tb, "text", json_string(text));
+            json_push(arr, tb);
+        }
+        json_set(copy, "content", arr); /* frees the old string (text was copied) */
+        content = arr;
+    }
+    if (p->cache_control && json_count(content))
+        json_set(json_last(content), "cache_control", cache_ephemeral());
+    nb = json_object();
+    json_set(nb, "type", json_string("text"));
+    json_set(nb, "text", json_string(note));
+    json_push(content, nb);
+
+    buf_puts(b, ",\"messages\":[");
+    for (k = msgs->u.kids.head; k && k != last; k = k->next) {
+        json_write(b, k);
+        buf_putc(b, ',');
+    }
+    json_write(b, copy);
+    buf_putc(b, ']');
+    json_free(copy);
+}
+
 char *llm_build_request(const profile_t *p, const llm_request *req)
 {
     buf_t b;
@@ -247,8 +287,15 @@ char *llm_build_request(const profile_t *p, const llm_request *req)
     buf_init(&b);
     buf_puts(&b, "{\"model\":");
     json_write_string(&b, p->model, strlen(p->model));
-    buf_printf(&b, ",\"max_tokens\":%d,\"stream\":true",
-               req->max_tokens ? req->max_tokens : (p->max_tokens ? p->max_tokens : 8192));
+    {
+        int mt = req->max_tokens ? req->max_tokens : (p->max_tokens ? p->max_tokens : 8192);
+        buf_printf(&b, ",\"max_tokens\":%d,\"stream\":true", mt);
+        if (req->think == LLM_THINK_OFF)
+            buf_puts(&b, ",\"thinking\":{\"type\":\"disabled\"}");
+        else if (req->think == LLM_THINK_ON && mt > 2048) /* budget must stay below max_tokens */
+            buf_printf(&b, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":%d}",
+                       mt / 2 < 1024 ? 1024 : mt / 2);
+    }
     if (req->system && *req->system) {
         buf_puts(&b, ",\"system\":");
         if (p->cache_control) {
@@ -274,6 +321,12 @@ char *llm_build_request(const profile_t *p, const llm_request *req)
         if (req->no_tools) buf_puts(&b, ",\"tool_choice\":{\"type\":\"none\"}");
     }
     lastmsg = json_last(req->messages);
+    if (req->tail_note && *req->tail_note && lastmsg &&
+        strcmp(json_get_str(lastmsg, "role", ""), "user") == 0) {
+        write_messages_with_note(&b, p, req->messages, req->tail_note);
+        buf_putc(&b, '}');
+        return buf_detach(&b);
+    }
     if (p->cache_control && lastmsg) {
         json_value *content = json_get(lastmsg, "content");
         if (content && content->type == JSON_ARRAY) last_block = json_last(content);

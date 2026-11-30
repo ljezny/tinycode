@@ -8,6 +8,7 @@
 #include "ui.h"
 
 #include "linenoise.h"
+#include "tools/tools.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -218,6 +219,34 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--selftest-tls")) {
             do_selftest = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') selftest = argv[++i];
+        } else if (!strcmp(a, "--run-tool")) {
+            /* debugging aid: run one tool directly, e.g.
+               tinycode --run-tool github_search_repos '{"query":"linenoise"}' */
+            const tool_def *t;
+            json_value *in;
+            buf_t out;
+            char perr[128];
+            int rc;
+            if (i + 2 >= argc) {
+                fprintf(stderr, "usage: tinycode --run-tool NAME JSON\n");
+                return 2;
+            }
+            t = tool_find(argv[i + 1]);
+            in = json_parse(argv[i + 2], strlen(argv[i + 2]), perr, sizeof perr);
+            if (!t || !in) {
+                fprintf(stderr, "tinycode: %s\n", !t ? "unknown tool" : perr);
+                json_free(in);
+                return 2;
+            }
+            signal(SIGPIPE, SIG_IGN);
+            buf_init(&out);
+            rc = t->run(in, &out);
+            fwrite(buf_str(&out), 1, out.len, stdout);
+            if (out.len && out.p[out.len - 1] != '\n') putchar('\n');
+            buf_free(&out);
+            json_free(in);
+            http_close_all();
+            return rc == 0 ? 0 : 1;
         } else if (!strcmp(a, "--version") || !strcmp(a, "-v")) {
             printf("tinycode %s (tls: %s)\n", TC_VERSION, tls_backend());
             return 0;

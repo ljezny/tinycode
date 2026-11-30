@@ -49,6 +49,10 @@ void config_defaults(config_t *c)
     c->show_thinking = 1;
     c->compact_at = 80;
     c->plan_remind = 6;
+    c->web_tools = 1;
+    c->phase_tools = 1;
+    c->repo_map = 1;
+    tc_strlcpy(c->step_context, "auto", sizeof c->step_context);
     c->timeout_ms = 300000;
     tc_strlcpy(c->plans_dir, "plans", sizeof c->plans_dir);
 }
@@ -111,6 +115,12 @@ int config_set(config_t *c, const char *key, const char *value)
                        sizeof p->context_source);
             if (!p->context_set) p->context_limit = 32768;
         }
+        else if (strcmp(field, "think") == 0) {
+            if (strcmp(value, "model") && strcmp(value, "auto") && strcmp(value, "on") &&
+                strcmp(value, "off"))
+                return -1;
+            tc_strlcpy(p->think, value, sizeof p->think);
+        }
         else if (strcmp(field, "price_in") == 0)
             p->price_in = atof(value);
         else if (strcmp(field, "price_out") == 0)
@@ -132,6 +142,17 @@ int config_set(config_t *c, const char *key, const char *value)
         int v = atoi(value);
         if (v < 10 || v > 100) return -1;
         c->compact_at = v;
+    } else if (strcmp(key, "web_tools") == 0) {
+        c->web_tools = parse_bool(value);
+    } else if (strcmp(key, "phase_tools") == 0) {
+        c->phase_tools = parse_bool(value);
+    } else if (strcmp(key, "repo_map") == 0) {
+        c->repo_map = parse_bool(value);
+    } else if (strcmp(key, "step_context") == 0) {
+        if (strcmp(value, "auto") && strcmp(value, "keep") && strcmp(value, "fresh")) return -1;
+        tc_strlcpy(c->step_context, value, sizeof c->step_context);
+    } else if (strcmp(key, "github_token") == 0) {
+        tc_strlcpy(c->github_token, value, sizeof c->github_token);
     } else if (strcmp(key, "plan_remind") == 0) {
         c->plan_remind = atoi(value);
     } else if (strcmp(key, "show_thinking") == 0)
@@ -175,7 +196,18 @@ int config_load(config_t *c, const char *path, char *err, unsigned long errlen)
         }
         *eq = 0;
         k = strip(s);
-        v = strip(eq + 1);
+        v = eq + 1;
+        {   /* inline comment: "value   # comment" */
+            char *c = v;
+            while ((c = strchr(c, '#')) != NULL) {
+                if (c > v && (c[-1] == ' ' || c[-1] == '\t')) {
+                    *c = 0;
+                    break;
+                }
+                c++;
+            }
+        }
+        v = strip(v);
         if (config_set(c, k, v) != 0) {
             snprintf(err, errlen, "%s:%d: unknown setting '%s'", path, lineno, k);
             fclose(f);

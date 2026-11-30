@@ -1,0 +1,640 @@
+/* tool_web.c - GitHub search/read and web_fetch (read-only, network) */
+#include "tools.h"
+#include "../compat.h"
+#include "../http.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define WEB_TIMEOUT 30000
+#define FETCH_MAX (2 * 1024 * 1024)
+#define DEFAULT_CHARS 20000
+
+/* ---------------- configuration ---------------- */
+
+static char gh_token[256];
+static int gh_token_tried = 0;
+
+void web_set_github_token(const char *t)
+{
+    tc_strlcpy(gh_token, t ? t : "", sizeof gh_token);
+    gh_token_tried = 1;
+}
+
+static const char *api_base(void)
+{
+    const char *e = getenv("TINYCODE_GITHUB_API");
+    return e && *e ? e : "https://api.github.com";
+}
+
+static const char *raw_base(void)
+{
+    const char *e = getenv("TINYCODE_GITHUB_RAW");
+    return e && *e ? e : "https://raw.githubusercontent.com";
+}
+
+/* Run "gh auth token" and capture stdout (no shell). */
+static void token_from_gh(void)
+{
+    int pfd[2];
+    pid_t pid;
+    char buf[256];
+    size_t n = 0;
+    if (pipe(pfd) != 0) return;
+    pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return;
+    }
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, 0);
+            dup2(dn, 2);
+            close(dn);
+        }
+        dup2(pfd[1], 1);
+        close(pfd[0]);
+        close(pfd[1]);
+        execlp("gh", "gh", "auth", "token", (char *)NULL);
+        _exit(127);
+    }
+    close(pfd[1]);
+    for (;;) {
+        ssize_t r = read(pfd[0], buf + n, sizeof buf - 1 - n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        n += (size_t)r;
+        if (n >= sizeof buf - 1) break;
+    }
+    close(pfd[0]);
+    waitpid(pid, NULL, 0);
+    buf[n] = 0;
+    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) buf[--n] = 0;
+    if (n > 10 && !strchr(buf, ' ')) tc_strlcpy(gh_token, buf, sizeof gh_token);
+}
+
+static const char *github_token(void)
+{
+    if (!gh_token_tried) {
+        const char *e = getenv("GITHUB_TOKEN");
+        gh_token_tried = 1;
+        if (!e || !*e) e = getenv("GH_TOKEN");
+        if (e && *e) tc_strlcpy(gh_token, e, sizeof gh_token);
+        else token_from_gh();
+    }
+    return gh_token;
+}
+
+/* ---------------- helpers ---------------- */
+
+static int gh_get(const char *url, const char *accept, int need_token, http_response *resp,
+                  buf_t *out)
+{
+    char auth[300], acc[160], err[512];
+    const char *hdrs[5];
+    int nh = 0, rc;
+    const char *tok;
+    http_response_init(resp);
+    tok = github_token();
+    snprintf(acc, sizeof acc, "Accept: %s", accept ? accept : "application/vnd.github+json");
+    hdrs[nh++] = acc;
+    hdrs[nh++] = "X-GitHub-Api-Version: 2022-11-28";
+    if (tok[0]) {
+        snprintf(auth, sizeof auth, "Authorization: Bearer %s", tok);
+        hdrs[nh++] = auth;
+    } else if (need_token) {
+        buf_puts(out, "Error: this needs a GitHub token. Log in with `gh auth login`, or set "
+                      "GITHUB_TOKEN (or github_token in ~/.tinycode/config).");
+        return -1;
+    }
+    hdrs[nh] = NULL;
+    rc = http_get_follow(url, hdrs, resp, FETCH_MAX, NULL, 0, WEB_TIMEOUT, err, sizeof err);
+    if (rc != 0) {
+        buf_printf(out, "Error: request failed: %s", err);
+        return -1;
+    }
+    if (resp->status != 200) {
+        char perr[64];
+        json_value *j = json_parse(buf_str(&resp->body), resp->body.len, perr, sizeof perr);
+        buf_printf(out, "Error: GitHub returned HTTP %d: %s", resp->status,
+                   j ? json_get_str(j, "message", "") : "");
+        if (resp->status == 403 || resp->status == 429)
+            buf_puts(out, " (rate limit? a GitHub token raises the limits)");
+        if (resp->status == 401) buf_puts(out, " (token invalid? check `gh auth status`)");
+        json_free(j);
+        return -1;
+    }
+    return 0;
+}
+
+/* "owner/repo", "https://github.com/owner/repo(.git)(/...)" -> owner/repo */
+int github_repo_name(const char *in, char *out, size_t outlen)
+{
+    const char *p = in;
+    size_t n;
+    char tmp[256];
+    if (tc_strcasecmp_prefix(p, "https://github.com/")) p += 19;
+    else if (tc_strcasecmp_prefix(p, "http://github.com/")) p += 18;
+    else if (tc_strcasecmp_prefix(p, "github.com/")) p += 11;
+    tc_strlcpy(tmp, p, sizeof tmp);
+    p = strchr(tmp, '/');
+    if (!p || p == tmp) return -1;
+    p = strchr(p + 1, '/');
+    n = p ? (size_t)(p - tmp) : strlen(tmp);
+    tmp[n] = 0;
+    if (n > 4 && !strcmp(tmp + n - 4, ".git")) tmp[n - 4] = 0;
+    if (!strchr(tmp, '/') || strchr(tmp, ' ') || strchr(tmp, '?')) return -1;
+    tc_strlcpy(out, tmp, outlen);
+    return 0;
+}
+
+/* ---------------- github_search_code ---------------- */
+
+int tool_github_search_code(const json_value *in, buf_t *out)
+{
+    const char *q = json_get_str(in, "query", NULL);
+    const char *lang = json_get_str(in, "language", NULL);
+    const char *repo = json_get_str(in, "repo", NULL);
+    int limit = (int)json_get_num(in, "limit", 10);
+    buf_t url, query;
+    http_response resp;
+    json_value *j, *items, *it;
+    char perr[64];
+    int rc, shown = 0;
+
+    if (!q || !*q) {
+        buf_puts(out, "Error: missing required string parameter 'query'");
+        return -1;
+    }
+    if (limit < 1) limit = 1;
+    if (limit > 30) limit = 30;
+    buf_init(&query);
+    buf_puts(&query, q);
+    if (lang && *lang) buf_printf(&query, " language:%s", lang);
+    if (repo && *repo) {
+        char r[256];
+        if (github_repo_name(repo, r, sizeof r) == 0) buf_printf(&query, " repo:%s", r);
+    }
+    buf_init(&url);
+    buf_printf(&url, "%s/search/code?per_page=%d&q=", api_base(), limit);
+    url_encode(&url, query.p);
+    rc = gh_get(url.p, "application/vnd.github.text-match+json", 1, &resp, out);
+    buf_free(&url);
+    if (rc != 0) {
+        buf_free(&query);
+        http_response_free(&resp);
+        return -1;
+    }
+    j = json_parse(buf_str(&resp.body), resp.body.len, perr, sizeof perr);
+    http_response_free(&resp);
+    if (!j) {
+        buf_printf(out, "Error: invalid response: %s", perr);
+        buf_free(&query);
+        return -1;
+    }
+    items = json_get(j, "items");
+    buf_printf(out, "%ld results for: %s\n", (long)json_get_num(j, "total_count", 0), query.p);
+    for (it = items ? items->u.kids.head : NULL; it; it = it->next) {
+        json_value *tm = json_get(it, "text_matches"), *m;
+        int frags = 0;
+        buf_printf(out, "\n%s  %s\n", json_get_str(json_get(it, "repository"), "full_name", "?"),
+                   json_get_str(it, "path", "?"));
+        for (m = tm ? tm->u.kids.head : NULL; m && frags < 2; m = m->next, frags++) {
+            const char *f = json_get_str(m, "fragment", "");
+            const char *l;
+            int lines = 0;
+            for (l = f; *l && lines < 8;) {
+                const char *nl = strchr(l, '\n');
+                size_t n = nl ? (size_t)(nl - l) : strlen(l);
+                if (n > 200) n = 200;
+                buf_printf(out, "    | %.*s\n", (int)n, l);
+                lines++;
+                if (!nl) break;
+                l = nl + 1;
+            }
+        }
+        shown++;
+    }
+    if (!shown) buf_puts(out, "No matches. Try fewer or different terms.\n");
+    else buf_puts(out, "\nRead a file with github_read {repo, path}.\n");
+    json_free(j);
+    buf_free(&query);
+    return 0;
+}
+
+/* ---------------- github_search_repos ---------------- */
+
+int tool_github_search_repos(const json_value *in, buf_t *out)
+{
+    const char *q = json_get_str(in, "query", NULL);
+    const char *lang = json_get_str(in, "language", NULL);
+    const char *sort = json_get_str(in, "sort", "stars");
+    int limit = (int)json_get_num(in, "limit", 10);
+    buf_t url, query;
+    http_response resp;
+    json_value *j, *it;
+    char perr[64];
+
+    if (!q || !*q) {
+        buf_puts(out, "Error: missing required string parameter 'query'");
+        return -1;
+    }
+    if (limit < 1) limit = 1;
+    if (limit > 30) limit = 30;
+    buf_init(&query);
+    buf_puts(&query, q);
+    if (lang && *lang) buf_printf(&query, " language:%s", lang);
+    buf_init(&url);
+    buf_printf(&url, "%s/search/repositories?per_page=%d&sort=", api_base(), limit);
+    url_encode(&url, strcmp(sort, "updated") == 0 ? "updated" : "stars");
+    buf_puts(&url, "&q=");
+    url_encode(&url, query.p);
+    buf_free(&query);
+    if (gh_get(url.p, NULL, 0, &resp, out) != 0) {
+        buf_free(&url);
+        http_response_free(&resp);
+        return -1;
+    }
+    buf_free(&url);
+    j = json_parse(buf_str(&resp.body), resp.body.len, perr, sizeof perr);
+    http_response_free(&resp);
+    if (!j) {
+        buf_printf(out, "Error: invalid response: %s", perr);
+        return -1;
+    }
+    buf_printf(out, "%ld repositories\n", (long)json_get_num(j, "total_count", 0));
+    for (it = json_get(j, "items") ? json_get(j, "items")->u.kids.head : NULL; it; it = it->next) {
+        const char *desc = json_get_str(it, "description", "");
+        buf_printf(out, "\n%s  ★%ld  %s  updated %.10s\n", json_get_str(it, "full_name", "?"),
+                   (long)json_get_num(it, "stargazers_count", 0),
+                   json_get_str(it, "language", "-"), json_get_str(it, "pushed_at", ""));
+        if (desc && *desc) buf_printf(out, "    %.300s\n", desc);
+    }
+    json_free(j);
+    return 0;
+}
+
+/* ---------------- github_read ---------------- */
+
+static void numbered(buf_t *out, const char *data, size_t len, long offset, long limit)
+{
+    long lineno = 1, shown = 0;
+    const char *s = data, *end = data + len;
+    if (offset < 1) offset = 1;
+    if (limit < 1) limit = 2000;
+    while (s < end) {
+        const char *nl = memchr(s, '\n', (size_t)(end - s));
+        const char *le = nl ? nl : end;
+        if (lineno >= offset && shown < limit) {
+            size_t ll = (size_t)(le - s);
+            if (ll > 2000) ll = 2000;
+            buf_printf(out, "%6ld\t%.*s\n", lineno, (int)ll, s);
+            shown++;
+        }
+        lineno++;
+        s = nl ? nl + 1 : end;
+    }
+    if (offset + shown - 1 < lineno - 1)
+        buf_printf(out, "... (%ld more lines; use offset=%ld)\n", lineno - 1 - (offset + shown - 1),
+                   offset + shown);
+}
+
+int tool_github_read(const json_value *in, buf_t *out)
+{
+    const char *repo_in = json_get_str(in, "repo", NULL);
+    const char *path = json_get_str(in, "path", "");
+    const char *ref = json_get_str(in, "ref", "");
+    char repo[256];
+    buf_t url;
+    http_response resp;
+    json_value *j;
+    char perr[64];
+    size_t i;
+
+    if (!repo_in || github_repo_name(repo_in, repo, sizeof repo) != 0) {
+        buf_puts(out, "Error: 'repo' must be owner/name, e.g. antirez/linenoise");
+        return -1;
+    }
+    while (*path == '/') path++;
+    buf_init(&url);
+    buf_printf(&url, "%s/repos/%s/contents/", api_base(), repo);
+    for (i = 0; path[i]; i++) { /* keep slashes, encode the rest */
+        char c[2] = {path[i], 0};
+        if (path[i] == '/') buf_putc(&url, '/');
+        else url_encode(&url, c);
+    }
+    if (*ref) {
+        buf_puts(&url, "?ref=");
+        url_encode(&url, ref);
+    }
+    if (gh_get(url.p, NULL, 0, &resp, out) != 0) {
+        buf_free(&url);
+        http_response_free(&resp);
+        return -1;
+    }
+    buf_free(&url);
+    j = json_parse(buf_str(&resp.body), resp.body.len, perr, sizeof perr);
+    http_response_free(&resp);
+    if (!j) {
+        buf_printf(out, "Error: invalid response: %s", perr);
+        return -1;
+    }
+    if (j->type == JSON_ARRAY) { /* directory listing */
+        json_value *e;
+        buf_printf(out, "%s/%s%s\n", repo, path, *ref ? "" : "");
+        for (e = j->u.kids.head; e; e = e->next) {
+            int dir = !strcmp(json_get_str(e, "type", ""), "dir");
+            buf_printf(out, "%s%s", json_get_str(e, "name", "?"), dir ? "/\n" : "");
+            if (!dir) buf_printf(out, "  (%ld bytes)\n", (long)json_get_num(e, "size", 0));
+        }
+        json_free(j);
+        return 0;
+    }
+    {
+        const char *type = json_get_str(j, "type", "");
+        const char *dl = json_get_str(j, "download_url", NULL);
+        long size = (long)json_get_num(j, "size", 0);
+        char err[512], raw[2048];
+        const char *hdrs[] = {NULL};
+        int rc;
+        if (strcmp(type, "file") != 0 || !dl) {
+            buf_printf(out, "Error: %s is a %s, not a file", path, *type ? type : "unknown entry");
+            json_free(j);
+            return -1;
+        }
+        if (getenv("TINYCODE_GITHUB_RAW") && *getenv("TINYCODE_GITHUB_RAW")) {
+            /* tests: rewrite the download host */
+            const char *p = strstr(dl, "://");
+            p = p ? strchr(p + 3, '/') : NULL;
+            snprintf(raw, sizeof raw, "%s%s", raw_base(), p ? p : "/");
+        } else {
+            tc_strlcpy(raw, dl, sizeof raw);
+        }
+        json_free(j);
+        http_response_init(&resp);
+        rc = http_get_follow(raw, hdrs, &resp, FETCH_MAX, NULL, 0, WEB_TIMEOUT, err, sizeof err);
+        if (rc != 0 || resp.status != 200) {
+            if (rc != 0) buf_printf(out, "Error: download failed: %s", err);
+            else buf_printf(out, "Error: download returned HTTP %d", resp.status);
+            http_response_free(&resp);
+            return -1;
+        }
+        if (memchr(buf_str(&resp.body), 0, resp.body.len < 8192 ? resp.body.len : 8192)) {
+            buf_printf(out, "Error: %s is a binary file (%ld bytes)", path, size);
+            http_response_free(&resp);
+            return -1;
+        }
+        buf_printf(out, "%s/%s (%ld bytes)\n", repo, path, size);
+        numbered(out, buf_str(&resp.body), resp.body.len, (long)json_get_num(in, "offset", 1),
+                 (long)json_get_num(in, "limit", 2000));
+        http_response_free(&resp);
+        return 0;
+    }
+}
+
+/* ---------------- web_fetch ---------------- */
+
+static int tag_is(const char *t, const char *name)
+{
+    size_t n = strlen(name);
+    if (*t == '/') t++;
+    return tc_strcasecmp_prefix(t, name) &&
+           (t[n] == '>' || t[n] == ' ' || t[n] == '/' || t[n] == '\t' || t[n] == '\n');
+}
+
+static void put_utf8cp(buf_t *b, unsigned long cp)
+{
+    char t[4];
+    if (cp < 0x80) buf_putc(b, (char)cp);
+    else if (cp < 0x800) {
+        t[0] = (char)(0xC0 | (cp >> 6)); t[1] = (char)(0x80 | (cp & 0x3F));
+        buf_append(b, t, 2);
+    } else if (cp < 0x10000) {
+        t[0] = (char)(0xE0 | (cp >> 12)); t[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        t[2] = (char)(0x80 | (cp & 0x3F));
+        buf_append(b, t, 3);
+    } else {
+        t[0] = (char)(0xF0 | (cp >> 18)); t[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        t[2] = (char)(0x80 | ((cp >> 6) & 0x3F)); t[3] = (char)(0x80 | (cp & 0x3F));
+        buf_append(b, t, 4);
+    }
+}
+
+/* Very small HTML -> text: drops script/style, keeps block structure, decodes entities. */
+void html_to_text(const char *h, size_t len, buf_t *out)
+{
+    const char *p = h, *end = h + len;
+    static const char *const blocks[] = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4",
+                                         "h5", "h6", "pre", "section", "article", "header",
+                                         "footer", "table", "ul", "ol", "blockquote", "hr",
+                                         "dt", "dd", "title", NULL};
+    int in_pre = 0, space = 0;
+    while (p < end) {
+        if (*p == '<') {
+            const char *t = p + 1, *close;
+            int k;
+            if (end - p > 4 && !strncmp(p, "<!--", 4)) {
+                const char *e = strstr(p + 4, "-->");
+                p = e ? e + 3 : end;
+                continue;
+            }
+            if (tag_is(t, "script") || tag_is(t, "style") || tag_is(t, "noscript") ||
+                tag_is(t, "svg")) {
+                const char *name = tag_is(t, "script") ? "</script" : tag_is(t, "style")
+                                   ? "</style" : tag_is(t, "svg") ? "</svg" : "</noscript";
+                const char *e = p;
+                size_t nl = strlen(name);
+                while (e < end && !(e + nl <= end && tc_strcasecmp_prefix(e, name))) e++;
+                e = e < end ? memchr(e, '>', (size_t)(end - e)) : NULL;
+                p = e ? e + 1 : end;
+                continue;
+            }
+            close = memchr(p, '>', (size_t)(end - p));
+            if (!close) break;
+            if (tag_is(t, "pre")) in_pre = *t != '/';
+            for (k = 0; blocks[k]; k++)
+                if (tag_is(t, blocks[k])) {
+                    if (out->len && out->p[out->len - 1] != '\n') buf_putc(out, '\n');
+                    if (tag_is(t, "li") && *t != '/') buf_puts(out, "- ");
+                    if (t[0] == 'h' && t[1] >= '1' && t[1] <= '6' && *t != '/') buf_puts(out, "# ");
+                    space = 0;
+                    break;
+                }
+            p = close + 1;
+            continue;
+        }
+        if (*p == '&') {
+            const char *semi = memchr(p, ';', (size_t)(end - p) < 10 ? (size_t)(end - p) : 10);
+            if (semi) {
+                size_t n = (size_t)(semi - p - 1);
+                const char *e = p + 1;
+                unsigned long cp = 0;
+                if (*e == '#') {
+                    cp = (e[1] == 'x' || e[1] == 'X') ? strtoul(e + 2, NULL, 16)
+                                                      : strtoul(e + 1, NULL, 10);
+                } else if (n == 3 && !strncmp(e, "amp", 3)) cp = '&';
+                else if (n == 2 && !strncmp(e, "lt", 2)) cp = '<';
+                else if (n == 2 && !strncmp(e, "gt", 2)) cp = '>';
+                else if (n == 4 && !strncmp(e, "quot", 4)) cp = '"';
+                else if (n == 4 && !strncmp(e, "apos", 4)) cp = '\'';
+                else if (n == 4 && !strncmp(e, "nbsp", 4)) cp = ' ';
+                if (cp) {
+                    if (cp == ' ' && !in_pre) {
+                        if (!space && out->len && out->p[out->len - 1] != '\n') buf_putc(out, ' ');
+                        space = 1;
+                    } else {
+                        put_utf8cp(out, cp);
+                        space = 0;
+                    }
+                    p = semi + 1;
+                    continue;
+                }
+            }
+        }
+        if (!in_pre && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
+            if (!space && out->len && out->p[out->len - 1] != '\n') buf_putc(out, ' ');
+            space = 1;
+            p++;
+            continue;
+        }
+        buf_putc(out, *p++);
+        space = 0;
+    }
+    /* collapse 3+ newlines */
+    {
+        buf_t c;
+        size_t i, nl = 0;
+        buf_init(&c);
+        for (i = 0; i < out->len; i++) {
+            if (out->p[i] == '\n') {
+                if (++nl > 2) continue;
+            } else nl = 0;
+            buf_putc(&c, out->p[i]);
+        }
+        buf_free(out);
+        *out = c;
+    }
+}
+
+int tool_web_fetch(const json_value *in, buf_t *out)
+{
+    const char *url = json_get_str(in, "url", NULL);
+    long start = (long)json_get_num(in, "start", 0);
+    long maxc = (long)json_get_num(in, "max_chars", DEFAULT_CHARS);
+    char final[2048], err[512];
+    const char *hdrs[] = {"Accept: text/html,text/plain,application/json,*/*;q=0.8", NULL};
+    http_response resp;
+    buf_t text;
+    char *clean;
+    size_t clen;
+    int rc, html;
+
+    if (!url || !*url) {
+        buf_puts(out, "Error: missing required string parameter 'url'");
+        return -1;
+    }
+    if (!tc_strcasecmp_prefix(url, "http://") && !tc_strcasecmp_prefix(url, "https://")) {
+        buf_puts(out, "Error: url must start with http:// or https://");
+        return -1;
+    }
+    if (maxc < 500) maxc = 500;
+    if (maxc > 100000) maxc = 100000;
+    if (start < 0) start = 0;
+    http_response_init(&resp);
+    rc = http_get_follow(url, hdrs, &resp, FETCH_MAX, final, sizeof final, WEB_TIMEOUT, err,
+                         sizeof err);
+    if (rc != 0) {
+        buf_printf(out, "Error: fetching %s failed: %s", url, err);
+        http_response_free(&resp);
+        return -1;
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+        buf_printf(out, "Error: %s returned HTTP %d", final, resp.status);
+        http_response_free(&resp);
+        return -1;
+    }
+    if (memchr(buf_str(&resp.body), 0, resp.body.len < 4096 ? resp.body.len : 4096)) {
+        buf_printf(out, "Error: %s is binary content (%s)", final, resp.content_type);
+        http_response_free(&resp);
+        return -1;
+    }
+    buf_init(&text);
+    html = strstr(resp.content_type, "html") != NULL ||
+           (!resp.content_type[0] && strstr(buf_str(&resp.body), "<html"));
+    if (html) html_to_text(buf_str(&resp.body), resp.body.len, &text);
+    else buf_append(&text, buf_str(&resp.body), resp.body.len);
+    clean = utf8_sanitize(buf_str(&text), text.len, &clen);
+    buf_free(&text);
+    buf_printf(out, "URL: %s\n", final);
+    if (resp.content_type[0]) buf_printf(out, "Content-Type: %s\n", resp.content_type);
+    buf_printf(out, "Length: %lu characters%s\n\n", (unsigned long)clen,
+               resp.truncated ? " (download truncated at 2 MB)" : "");
+    if ((size_t)start >= clen) {
+        buf_printf(out, "(start=%ld is past the end)", start);
+    } else {
+        size_t n = clen - (size_t)start;
+        if (n > (size_t)maxc) n = (size_t)maxc;
+        buf_append(out, clean + start, n);
+        if ((size_t)start + n < clen)
+            buf_printf(out, "\n\n... (%lu more characters; call again with start=%lu)",
+                       (unsigned long)(clen - start - n), (unsigned long)(start + n));
+    }
+    free(clean);
+    http_response_free(&resp);
+    return 0;
+}
+
+/* ---------------- download ---------------- */
+
+int tool_download(const json_value *in, buf_t *out)
+{
+    const char *url = json_get_str(in, "url", NULL), *p = json_get_str(in, "path", NULL);
+    const char *hdrs[] = {NULL};
+    char final[2048], err[512];
+    char *path;
+    http_response resp;
+    int rc;
+    if (!url || !*url || !p || !*p) {
+        buf_puts(out, "Error: 'url' and 'path' are required");
+        return -1;
+    }
+    if (!tc_strcasecmp_prefix(url, "http://") && !tc_strcasecmp_prefix(url, "https://")) {
+        buf_puts(out, "Error: url must start with http:// or https://");
+        return -1;
+    }
+    http_response_init(&resp);
+    rc = http_get_follow(url, hdrs, &resp, 20 * 1024 * 1024, final, sizeof final, 120000, err,
+                         sizeof err);
+    if (rc != 0 || resp.status < 200 || resp.status >= 300) {
+        if (rc != 0) buf_printf(out, "Error: download failed: %s", err);
+        else buf_printf(out, "Error: %s returned HTTP %d", final, resp.status);
+        http_response_free(&resp);
+        return -1;
+    }
+    if (resp.truncated) {
+        buf_printf(out, "Error: %s is larger than 20 MB", final);
+        http_response_free(&resp);
+        return -1;
+    }
+    path = tool_path(p);
+    tc_mkdirs_for(path);
+    if (tc_write_file(path, buf_str(&resp.body), resp.body.len) != 0) {
+        buf_printf(out, "Error: cannot write %s: %s", p, strerror(errno));
+        free(path);
+        http_response_free(&resp);
+        return -1;
+    }
+    buf_printf(out, "Saved %s (%lu bytes, %s) from %s", p, (unsigned long)resp.body.len,
+               resp.content_type[0] ? resp.content_type : "unknown type", final);
+    free(path);
+    http_response_free(&resp);
+    return 0;
+}

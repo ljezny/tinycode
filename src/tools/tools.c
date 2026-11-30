@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const tool_def TOOLS[] = {
     {"bash",
@@ -17,7 +18,7 @@ static const tool_def TOOLS[] = {
      "\"command\":{\"type\":\"string\",\"description\":\"Shell command to run\"},"
      "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"}"
      "},\"required\":[\"command\"]}",
-     0, tool_bash},
+     0, tool_bash, 0},
     {"read_file",
      "Read a file. Text output lines are prefixed with line numbers (cat -n style); "
      "use offset/limit for large files. Images (PNG, JPEG, GIF, WebP) are returned as "
@@ -27,7 +28,7 @@ static const tool_def TOOLS[] = {
      "\"offset\":{\"type\":\"integer\",\"description\":\"1-based line to start at\"},"
      "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default 2000)\"}"
      "},\"required\":[\"path\"]}",
-     1, tool_read_file},
+     1, tool_read_file, 0},
     {"write_file",
      "Create or overwrite a file with the given content (append=true adds to the end). "
      "Parent directories are created. Prefer edit_file for changing existing files.",
@@ -37,7 +38,7 @@ static const tool_def TOOLS[] = {
      "\"append\":{\"type\":\"boolean\",\"description\":\"Append to the end of the file instead "
      "of overwriting (write big files in parts)\"}"
      "},\"required\":[\"path\",\"content\"]}",
-     0, tool_write_file},
+     0, tool_write_file, 0},
     {"edit_file",
      "Replace exact text in a file. old_string must match the file exactly "
      "(including whitespace) and must be unique unless replace_all is true. "
@@ -48,13 +49,13 @@ static const tool_def TOOLS[] = {
      "\"new_string\":{\"type\":\"string\",\"description\":\"Replacement text\"},"
      "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every occurrence\"}"
      "},\"required\":[\"path\",\"old_string\",\"new_string\"]}",
-     0, tool_edit_file},
+     0, tool_edit_file, 0},
     {"list_dir",
      "List a directory. Directories are shown with a trailing '/'.",
      "{\"type\":\"object\",\"properties\":{"
      "\"path\":{\"type\":\"string\",\"description\":\"Directory (default .)\"}"
      "}}",
-     1, tool_list_dir},
+     1, tool_list_dir, 0},
     {"grep",
      "Search file contents with a POSIX extended regular expression, recursively. "
      "Returns path:line:text matches.",
@@ -64,7 +65,7 @@ static const tool_def TOOLS[] = {
      "\"include\":{\"type\":\"string\",\"description\":\"Only files whose name matches this glob, e.g. *.c\"},"
      "\"ignore_case\":{\"type\":\"boolean\"}"
      "},\"required\":[\"pattern\"]}",
-     1, tool_grep},
+     1, tool_grep, 0},
     {"glob",
      "Find files by glob pattern relative to path, e.g. **/*.c or src/*.h. "
      "'**' matches any number of directories.",
@@ -72,7 +73,61 @@ static const tool_def TOOLS[] = {
      "\"pattern\":{\"type\":\"string\"},"
      "\"path\":{\"type\":\"string\",\"description\":\"Base directory (default .)\"}"
      "},\"required\":[\"pattern\"]}",
-     1, tool_glob},
+     1, tool_glob, 0},
+    {"repo_map",
+     "Map of the project's source files with their top-level definitions and line "
+     "numbers (functions, classes, types). Use it to find where something lives before "
+     "grepping or reading files. Optional path limits it to a subdirectory.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"path\":{\"type\":\"string\",\"description\":\"Subdirectory (default: whole project)\"}"
+     "}}",
+     1, tool_repo_map, 0},
+    {"github_search_code",
+     "Search code in public GitHub repositories (GitHub code search). Use it to find how "
+     "others use an API or implement something. Returns repo, path and matching fragments; "
+     "read whole files with github_read.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"query\":{\"type\":\"string\",\"description\":\"Search terms, e.g. br_sslio_init or \\\"exact phrase\\\"\"},"
+     "\"language\":{\"type\":\"string\",\"description\":\"Optional language filter, e.g. c\"},"
+     "\"repo\":{\"type\":\"string\",\"description\":\"Optional: only this repository (owner/name)\"},"
+     "\"limit\":{\"type\":\"integer\",\"description\":\"Max results (default 10, max 30)\"}"
+     "},\"required\":[\"query\"]}",
+     1, tool_github_search_code, 1},
+    {"github_search_repos",
+     "Search public GitHub repositories by topic or name, sorted by stars (or updated).",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"query\":{\"type\":\"string\"},"
+     "\"language\":{\"type\":\"string\"},"
+     "\"sort\":{\"type\":\"string\",\"enum\":[\"stars\",\"updated\"]},"
+     "\"limit\":{\"type\":\"integer\"}"
+     "},\"required\":[\"query\"]}",
+     1, tool_github_search_repos, 1},
+    {"github_read",
+     "Read a file or list a directory of a public GitHub repository. path '' lists the root.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"repo\":{\"type\":\"string\",\"description\":\"owner/name or a github.com URL\"},"
+     "\"path\":{\"type\":\"string\",\"description\":\"File or directory path ('' = root)\"},"
+     "\"ref\":{\"type\":\"string\",\"description\":\"Branch, tag or commit (default: default branch)\"},"
+     "\"offset\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}"
+     "},\"required\":[\"repo\"]}",
+     1, tool_github_read, 1},
+    {"web_fetch",
+     "Fetch a web page or file by URL (documentation, README, issue, API reference) and "
+     "return it as plain text. Long pages are paged: use start for the next part.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"url\":{\"type\":\"string\"},"
+     "\"start\":{\"type\":\"integer\",\"description\":\"Character offset (default 0)\"},"
+     "\"max_chars\":{\"type\":\"integer\",\"description\":\"Default 20000\"}"
+     "},\"required\":[\"url\"]}",
+     1, tool_web_fetch, 1},
+    {"download",
+     "Download a file from a URL and save it unchanged to a local path (e.g. research sources "
+     "into research/<plan>/sources/). Follows redirects; max 20 MB.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"url\":{\"type\":\"string\"},"
+     "\"path\":{\"type\":\"string\",\"description\":\"Where to save it\"}"
+     "},\"required\":[\"url\",\"path\"]}",
+     0, tool_download, 1},
 };
 
 #define NTOOLS ((int)(sizeof TOOLS / sizeof TOOLS[0]))
@@ -88,23 +143,49 @@ static const char *GOAL_SCHEMA =
     "},\"required\":[\"status\",\"summary\"]}";
 
 static const char *PLAN_DESC =
-    "Create the structured plan (plan mode only). tinycode saves it, shows it to the user "
-    "for approval and then tracks progress step by step.";
+    "Create the structured plan (plan mode only). Write the requirements (with testable "
+    "acceptance criteria), the steps of the non-iterative phases and - if the template has an "
+    "iterative phase - the iterations. tinycode expands iterations into their stages, saves "
+    "the plan, asks the user and then tracks it step by step.";
 static const char *PLAN_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"title\":{\"type\":\"string\",\"description\":\"Short plan title\"},"
     "\"filename\":{\"type\":\"string\",\"description\":\"Short file name derived from the task, "
     "lowercase with dashes, e.g. tetris-in-c\"},"
-    "\"steps\":{\"type\":\"array\",\"description\":\"Ordered steps\",\"items\":{\"type\":\"object\","
+    "\"questions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":"
+    "\"Open questions for the user about unclear requirements (leave out if none). The user "
+    "answers them, then you call create_plan again without questions.\"},"
+    "\"requirements\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
+    "\"id\":{\"type\":\"string\",\"description\":\"R1, R2, ...\"},"
+    "\"text\":{\"type\":\"string\",\"description\":\"What the result must do\"},"
+    "\"acceptance\":{\"type\":\"string\",\"description\":\"Concrete check, e.g. './calc 2 + 3' prints 5\"}"
+    "},\"required\":[\"id\",\"text\",\"acceptance\"]}},"
+    "\"steps\":{\"type\":\"array\",\"description\":\"Steps of the non-iterative phases "
+    "(environment, analysis, design, deployment, docs ...)\",\"items\":{\"type\":\"object\","
     "\"properties\":{"
-    "\"phase\":{\"type\":\"string\",\"description\":\"Phase key from the plan template, e.g. "
-    "environment, analysis, design, implementation, build, tests, docs\"},"
+    "\"phase\":{\"type\":\"string\",\"description\":\"Phase key from the plan template\"},"
     "\"title\":{\"type\":\"string\",\"description\":\"What to do, short\"},"
     "\"detail\":{\"type\":\"string\",\"description\":\"How: files, commands, specifics\"},"
     "\"done_when\":{\"type\":\"string\",\"description\":\"Concrete check that proves the step is done\"}"
-    "},\"required\":[\"title\",\"done_when\"]}}"
-    "},\"required\":[\"title\",\"steps\"]}";
+    "},\"required\":[\"title\",\"done_when\"]}},"
+    "\"iterations\":{\"type\":\"array\",\"description\":\"Increments of the iterative phase, in "
+    "order; every requirement must be covered\",\"items\":{\"type\":\"object\",\"properties\":{"
+    "\"title\":{\"type\":\"string\"},"
+    "\"covers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Requirement ids\"},"
+    "\"detail\":{\"type\":\"string\",\"description\":\"What to implement: files, functions\"},"
+    "\"test\":{\"type\":\"string\",\"description\":\"How to test it, e.g. 'make test'\"}"
+    "},\"required\":[\"title\",\"covers\"]}}"
+    "},\"required\":[\"title\"]}";
 
+static const char *TYPE_DESC =
+    "Choose the plan type that fits the request (plan mode). Its template then appears in "
+    "your instructions; follow it in create_plan.";
+static const char *TYPE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"type\":{\"type\":\"string\",\"description\":\"One of the plan types listed in the "
+    "instructions, e.g. feature, bugfix, research, refactor\"},"
+    "\"reason\":{\"type\":\"string\",\"description\":\"Why this type fits\"}"
+    "},\"required\":[\"type\"]}";
 static const char *UPD_DESC =
     "Change the status of a plan step: in_progress when you start it, done when its "
     "done_when check holds (note = evidence), skipped or blocked (note = reason).";
@@ -121,6 +202,47 @@ static const char *ADD_SCHEMA =
     "\"title\":{\"type\":\"string\"},\"detail\":{\"type\":\"string\"},"
     "\"done_when\":{\"type\":\"string\"}"
     "},\"required\":[\"title\",\"done_when\"]}";
+static const char *REV_DESC =
+    "Rewrite the remaining (pending) work at once, e.g. after the analysis or design showed "
+    "that the plan does not fit: 'steps' replaces the pending steps of normal phases, "
+    "'iterations' replaces the pending iterations. Finished and running steps stay.";
+static const char *VER_DESC =
+    "Record the result of checking a requirement against its acceptance criterion: verified "
+    "(evidence = what you ran and saw), failed, or deferred (with the reason).";
+static const char *VER_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"id\":{\"type\":\"string\",\"description\":\"Requirement id, e.g. R1\"},"
+    "\"status\":{\"type\":\"string\",\"enum\":[\"verified\",\"failed\",\"deferred\"]},"
+    "\"evidence\":{\"type\":\"string\"}"
+    "},\"required\":[\"id\",\"status\",\"evidence\"]}";
+static const char *REV_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"reason\":{\"type\":\"string\",\"description\":\"Why the plan changes\"},"
+    "\"iterations\":{\"type\":\"array\",\"description\":\"New remaining iterations (replace the "
+    "pending ones)\",\"items\":{\"type\":\"object\",\"properties\":{"
+    "\"title\":{\"type\":\"string\"},\"covers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
+    "\"detail\":{\"type\":\"string\"},\"test\":{\"type\":\"string\"}},"
+    "\"required\":[\"title\",\"covers\"]}},"
+    "\"steps\":{\"type\":\"array\",\"description\":\"The new remaining steps in order\","
+    "\"items\":{\"type\":\"object\",\"properties\":{"
+    "\"phase\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},"
+    "\"detail\":{\"type\":\"string\"},\"done_when\":{\"type\":\"string\"}"
+    "},\"required\":[\"title\",\"done_when\"]}}"
+    "}}";
+static const char *CONF_DESC =
+    "Finish a plan checkpoint: confirm the reviewed remaining steps and say what changed "
+    "and why (or why the plan still holds).";
+static const char *CONF_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"summary\":{\"type\":\"string\",\"description\":\"What changed in the plan and why\"}"
+    "},\"required\":[\"summary\"]}";
+static const char *NOTE_DESC =
+    "Save an important fact to the plan journal (a decision, where something is, a problem "
+    "and its fix). The journal stays visible to you even after the conversation is compacted.";
+static const char *NOTE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"text\":{\"type\":\"string\",\"description\":\"The fact, one or two sentences\"}"
+    "},\"required\":[\"text\"]}";
 static const char *EDIT_DESC = "Change the title, detail or done_when of a step that is not done yet.";
 static const char *EDIT_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
@@ -135,7 +257,7 @@ static const tool_def SKILL_TOOL = {
     "{\"type\":\"object\",\"properties\":{"
     "\"name\":{\"type\":\"string\",\"description\":\"Skill name\"}"
     "},\"required\":[\"name\"]}",
-    1, tool_skill};
+    1, tool_skill, 0};
 
 const tool_def *tools_list(int *count)
 {
@@ -167,21 +289,67 @@ static json_value *mk_tool(const char *name, const char *desc, const char *schem
     return t;
 }
 
+static const char *tool_group(const tool_def *t)
+{
+    if (t->network) return "web";
+    if (!strcmp(t->name, "bash")) return "bash";
+    if (!strcmp(t->name, "write_file") || !strcmp(t->name, "edit_file")) return "write";
+    return "read";
+}
+
+int tool_in_groups(const char *name, const char *groups)
+{
+    const tool_def *t;
+    const char *g, *grp;
+    size_t nl;
+    if (!groups || !*groups) return 1;
+    t = tool_find(name);
+    if (!t) return 1;
+    grp = tool_group(t);
+    nl = strlen(name);
+    for (g = groups; *g;) {
+        const char *e = strchr(g, ',');
+        size_t n = e ? (size_t)(e - g) : strlen(g);
+        if ((n == strlen(grp) && !strncmp(g, grp, n)) || (n == nl && !strncmp(g, name, n)) ||
+            (n == 3 && !strncmp(g, "all", 3)))
+            return 1;
+        if (!e) break;
+        g = e + 1;
+    }
+    return 0;
+}
+
 json_value *tools_json(int flags)
+{
+    return tools_json_for(flags, NULL);
+}
+
+json_value *tools_json_for(int flags, const char *groups)
 {
     json_value *arr = json_array();
     int i;
     for (i = 0; i < NTOOLS; i++) {
         if ((flags & TOOLS_READONLY) && !TOOLS[i].readonly) continue;
+        if ((flags & TOOLS_NOWEB) && TOOLS[i].network) continue;
+        if (!tool_in_groups(TOOLS[i].name, groups)) continue;
         json_push(arr, mk_tool(TOOLS[i].name, TOOLS[i].description, TOOLS[i].schema));
     }
     if (flags & TOOLS_SKILL)
         json_push(arr, mk_tool(SKILL_TOOL.name, SKILL_TOOL.description, SKILL_TOOL.schema));
-    if (flags & TOOLS_PLAN) json_push(arr, mk_tool(PLAN_TOOL_NAME, PLAN_DESC, PLAN_SCHEMA));
+    if (flags & TOOLS_PLAN) {
+        json_push(arr, mk_tool("choose_plan_type", TYPE_DESC, TYPE_SCHEMA));
+        json_push(arr, mk_tool(PLAN_TOOL_NAME, PLAN_DESC, PLAN_SCHEMA));
+    }
     if (flags & TOOLS_TASKS) {
         json_push(arr, mk_tool("update_step", UPD_DESC, UPD_SCHEMA));
         json_push(arr, mk_tool("add_step", ADD_DESC, ADD_SCHEMA));
         json_push(arr, mk_tool("edit_step", EDIT_DESC, EDIT_SCHEMA));
+        json_push(arr, mk_tool("revise_plan", REV_DESC, REV_SCHEMA));
+        if (flags & TOOLS_CHECKPOINT)
+            json_push(arr, mk_tool("confirm_plan", CONF_DESC, CONF_SCHEMA));
+        json_push(arr, mk_tool("plan_note", NOTE_DESC, NOTE_SCHEMA));
+        if (flags & TOOLS_REQS)
+            json_push(arr, mk_tool("verify_requirement", VER_DESC, VER_SCHEMA));
     }
     if (flags & TOOLS_GOAL) json_push(arr, mk_tool(GOAL_TOOL_NAME, GOAL_DESC, GOAL_SCHEMA));
     return arr;
@@ -190,7 +358,7 @@ json_value *tools_json(int flags)
 void tool_summary(const char *name, const json_value *input, buf_t *out)
 {
     const char *arg = NULL;
-    static const char *const keys[] = {"command", "path", "pattern", "status", "title", "filename", "name", NULL};
+    static const char *const keys[] = {"command", "query", "url", "path", "pattern", "status", "title", "filename", "name", "text", NULL};
     int i;
     for (i = 0; keys[i] && !arg; i++) arg = json_get_str(input, keys[i], NULL);
     buf_puts(out, name);
@@ -202,6 +370,12 @@ void tool_summary(const char *name, const json_value *input, buf_t *out)
         if (n > 100) n = 100;
         buf_append(out, arg, n);
         if (n < strlen(arg)) buf_puts(out, "...");
+    }
+    if (strcmp(name, "github_read") == 0 && json_get_str(input, "repo", NULL)) {
+        buf_reset(out);
+        buf_printf(out, "github_read(%s/%s)", json_get_str(input, "repo", ""),
+                   json_get_str(input, "path", ""));
+        return;
     }
     if (strcmp(name, "grep") == 0 && json_get_str(input, "path", NULL)) {
         buf_puts(out, ", ");
@@ -224,6 +398,114 @@ void tool_truncate(buf_t *b, size_t max)
     buf_append(&nb, b->p + b->len - tail, tail);
     buf_free(b);
     *b = nb;
+}
+
+/* ---- condensing long command output (head + error lines + tail, full log on disk) ---- */
+static size_t g_out_limit = 30000;
+static char g_out_dir[512] = ".tinycode/out";
+static unsigned g_out_seq;
+
+void tool_set_output_limit(size_t bytes) { if (bytes >= 2000) g_out_limit = bytes; }
+size_t tool_output_limit(void) { return g_out_limit; }
+void tool_set_output_dir(const char *dir)
+{
+    snprintf(g_out_dir, sizeof g_out_dir, "%s", dir && *dir ? dir : ".tinycode/out");
+}
+
+static int line_is_interesting(const char *s, size_t n)
+{
+    static const char *const KEYS[] = {"error", "warning", "fail", "assert", "panic",
+        "traceback", "exception", "fatal", "undefined reference", "segmentation",
+        "not found", "abort", NULL};
+    char low[512];
+    size_t i, m = n < sizeof low - 1 ? n : sizeof low - 1;
+    int k;
+    for (i = 0; i < m; i++) {
+        char c = s[i];
+        low[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    low[m] = 0;
+    for (k = 0; KEYS[k]; k++)
+        if (strstr(low, KEYS[k])) return 1;
+    return 0;
+}
+
+int tool_condense(buf_t *b, size_t max, int head_lines, int tail_lines, char *saved,
+                  size_t savedlen)
+{
+    size_t *ls = NULL, nl = 0, cap = 0, i, pos;
+    unsigned char *keep;
+    char path[700];
+    buf_t nb;
+    int ctx = 2, extra = 0, max_extra;
+    size_t omitted = 0;
+    if (saved && savedlen) saved[0] = 0;
+    if (b->len <= max) return 0;
+    /* line starts */
+    pos = 0;
+    while (pos < b->len) {
+        if (nl == cap) {
+            cap = cap ? cap * 2 : 256;
+            ls = (size_t *)xrealloc(ls, (cap + 1) * sizeof *ls);
+        }
+        ls[nl++] = pos;
+        while (pos < b->len && b->p[pos] != '\n') pos++;
+        if (pos < b->len) pos++;
+    }
+    if (!ls) return 0;
+    ls[nl] = b->len;
+    /* full output to disk */
+    path[0] = 0;
+    {
+        char name[64];
+        snprintf(name, sizeof name, "%ld-%u.log", (long)time(NULL), ++g_out_seq);
+        snprintf(path, sizeof path, "%s/%s", g_out_dir, name);
+        if (tc_mkdirs_for(path) != 0 || tc_write_file(path, b->p, b->len) != 0) path[0] = 0;
+    }
+    keep = (unsigned char *)xcalloc(nl ? nl : 1, 1);
+    for (i = 0; i < nl && (int)i < head_lines; i++) keep[i] = 1;
+    for (i = nl > (size_t)tail_lines ? nl - (size_t)tail_lines : 0; i < nl; i++) keep[i] = 1;
+    max_extra = head_lines + tail_lines;
+    for (i = 0; i < nl && extra < max_extra; i++) {
+        size_t j, lo, hi;
+        if (keep[i] || !line_is_interesting(b->p + ls[i], ls[i + 1] - ls[i])) continue;
+        lo = i >= (size_t)ctx ? i - (size_t)ctx : 0;
+        hi = i + (size_t)ctx < nl ? i + (size_t)ctx : nl - 1;
+        for (j = lo; j <= hi; j++)
+            if (!keep[j]) { keep[j] = 2; extra++; }
+    }
+    buf_init(&nb);
+    for (i = 0; i < nl; i++) {
+        if (!keep[i]) { omitted++; continue; }
+        if (omitted) {
+            buf_printf(&nb, "... [%lu lines omitted] ...\n", (unsigned long)omitted);
+            omitted = 0;
+        }
+        {
+            size_t n = ls[i + 1] - ls[i];
+            if (n > 600) {
+                buf_append(&nb, b->p + ls[i], 500);
+                buf_puts(&nb, " ... [line shortened]\n");
+            } else {
+                buf_append(&nb, b->p + ls[i], n);
+            }
+        }
+    }
+    if (omitted) buf_printf(&nb, "... [%lu lines omitted] ...\n", (unsigned long)omitted);
+    if (nb.len && nb.p[nb.len - 1] != '\n') buf_putc(&nb, '\n');
+    tool_truncate(&nb, max);
+    if (path[0]) {
+        buf_printf(&nb, "[output condensed: %lu lines, %lu bytes; showing start, end and "
+                   "error/warning lines. Full output: %s - read it with read_file "
+                   "(offset/limit) or grep if you need more]\n",
+                   (unsigned long)nl, (unsigned long)b->len, path);
+        if (saved && savedlen) snprintf(saved, savedlen, "%s", path);
+    }
+    free(ls);
+    free(keep);
+    buf_free(b);
+    *b = nb;
+    return 1;
 }
 
 char *tool_path(const char *p)

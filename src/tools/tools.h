@@ -14,6 +14,7 @@ typedef struct {
     const char *schema;   /* JSON Schema of the input object */
     int readonly;         /* never needs permission */
     tool_fn run;
+    int network;          /* talks to external services (web_tools = off hides it) */
 } tool_def;
 
 const tool_def *tools_list(int *count);
@@ -24,14 +25,31 @@ const tool_def *tool_find(const char *name);
 #define TOOLS_SKILL     4   /* skill */
 #define TOOLS_READONLY  8   /* only read-only tools (plan mode) */
 #define TOOLS_TASKS     16  /* update_step, add_step, edit_step (active plan) */
+#define TOOLS_NOWEB     32  /* leave out network tools */
+#define TOOLS_CHECKPOINT 64 /* confirm_plan (plan checkpoint in progress) */
+#define TOOLS_REQS      128 /* verify_requirement (plan has requirements) */
 
 /* Build the "tools" array for the API. */
 json_value *tools_json(int flags);
+/* Same, built-in tools limited to groups: comma-separated "read", "write", "bash",
+   "web" or tool names; NULL or "" = all. Plan/goal/skill tools are always kept. */
+json_value *tools_json_for(int flags, const char *groups);
+/* Is a built-in tool in the groups? (1 for "" and for non-built-in names) */
+int tool_in_groups(const char *name, const char *groups);
 /* One-line human summary of a call, e.g. "bash(make test)". */
 void tool_summary(const char *name, const json_value *input, buf_t *out);
 
 /* Limit tool output to max bytes (keeps head and tail). */
 void tool_truncate(buf_t *b, size_t max);
+/* Long command output: when b is over max bytes, keep head_lines, tail_lines and
+   error/warning lines (with context), save the full text to the output dir
+   (.tinycode/out/<n>.log) and append a note with its path. Returns 1 if condensed. */
+int tool_condense(buf_t *b, size_t max, int head_lines, int tail_lines, char *saved,
+                  size_t savedlen);
+/* Byte limit used for bash output (set from the model's context size). */
+void tool_set_output_limit(size_t bytes);
+size_t tool_output_limit(void);
+void tool_set_output_dir(const char *dir);
 /* Expand "~/" and return malloc'd path. */
 char *tool_path(const char *p);
 
@@ -43,11 +61,21 @@ int tool_edit_file(const json_value *in, buf_t *out);
 int tool_list_dir(const json_value *in, buf_t *out);
 int tool_grep(const json_value *in, buf_t *out);
 int tool_glob(const json_value *in, buf_t *out);
+int tool_repo_map(const json_value *in, buf_t *out);
+int tool_github_search_code(const json_value *in, buf_t *out);
+int tool_github_search_repos(const json_value *in, buf_t *out);
+int tool_github_read(const json_value *in, buf_t *out);
+int tool_web_fetch(const json_value *in, buf_t *out);
+int tool_download(const json_value *in, buf_t *out);
+void web_set_github_token(const char *t);
+int github_repo_name(const char *in, char *out, size_t outlen);
+void html_to_text(const char *h, size_t len, buf_t *out);
 
 /* Helpers exposed for tests */
 int glob_match(const char *pat, const char *str);
 typedef int (*walk_cb)(void *ud, const char *path, int is_dir);
-/* Recursively walk root; skips .git, node_modules etc. cb returns 1 to stop. */
+/* Recursively walk root; skips .git, node_modules etc. cb returns 1 to stop,
+   2 (for a directory) to skip its contents. */
 int walk_tree(const char *root, walk_cb cb, void *ud);
 
 #define GOAL_TOOL_NAME "goal_status"

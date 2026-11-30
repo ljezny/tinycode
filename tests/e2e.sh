@@ -286,13 +286,13 @@ check "notes: TINYCODE.md in system prompt" has "$T/log/req_1.json" 'PROJECT-RUL
 
 STEPS='[{"title":"Environment check","detail":"check cc","done_when":"cc --version works"},{"title":"Create files","detail":"a.txt","done_when":"a.txt exists"}]'
 
-# 18. /plan in -p mode: structured plan saved as JSON + Markdown, not executed
+# 18. /plan feature in -p mode: structured plan saved as JSON + Markdown, not executed
 setup plan
 freeform
 resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Tetris in C\",\"filename\":\"tetris-in-c\",\"steps\":$STEPS}"
 resp_text "$S/resp_2" "Plan saved."
 start_mock
-run_tc -p "/plan naprogramuj tetris"
+run_tc -p "/plan feature naprogramuj tetris"
 stop_mock
 check "plan: exit 0" [ "$RC" = 0 ]
 check "plan: json file" [ -f "$T/work/plans/tetris-in-c.json" ]
@@ -313,7 +313,7 @@ resp_tool "$S/resp_1" p1 create_plan '{"title":"X","steps":[{"title":"a","done_w
 resp_tool "$S/resp_2" p2 create_plan '{"title":"X","steps":[{"title":"a","done_when":"ok"},{"title":"b","done_when":"ok2"}]}'
 resp_text "$S/resp_3" "saved"
 start_mock
-run_tc -p "/plan x"
+run_tc -p "/plan feature x"
 stop_mock
 check "planval: error returned" has "$T/log/req_2.json" 'has no done_when'
 check "planval: fixed plan saved" [ -f "$T/work/plans/x.json" ]
@@ -329,7 +329,7 @@ resp_tool "$S/resp_5" w1 write_file '{"path":"a.txt","content":"x"}'
 resp_tool "$S/resp_6" u3 update_step '{"id":2,"status":"done","note":"a.txt written"}'
 resp_text "$S/resp_7" "All done."
 start_mock "mode = auto"
-run_tc_stdin '/plan make files\ny\n/todo\n/exit\n'
+run_tc_stdin '/plan feature make files\ny\n/todo\n/exit\n'
 stop_mock
 check "planok: approval sent" has "$T/log/req_2.json" 'approved the plan'
 check "planok: step tools offered" has "$T/log/req_2.json" '"name":"update_step"'
@@ -342,7 +342,26 @@ check "planok: json all done" [ "$(grep -o '"status":"done"' "$T/work/plans/make
 check "planok: evidence saved" has "$T/work/plans/make-files.md" 'Note: cc ran fine'
 check "planok: complete notice" has "$T/out" 'plan complete'
 check "planok: no extra requests" [ ! -f "$T/log/req_8.json" ]
+check "planok: no thinking field by default" hasnt "$T/log/req_3.json" '"thinking":'
 check "planok: /todo shows checklist" has "$T/out" 'done when: a.txt exists'
+# stable prefix: the system prompt stays byte-identical while the plan advances
+# (req 3-6; req 7 follows plan completion); the plan state travels as
+# <plan_status> at the end of the last user message only, never in the history
+sysof() { sed -n 's/.*"system":\(.*\),"tools":.*/\1/p' "$T/log/req_$1.json"; }
+msgsof() { sed 's/.*"messages"://' "$T/log/req_$1.json"; }
+tailof() { sed 's/.*"role":"user"//' "$T/log/req_$1.json"; }
+sys_same=1; status_ok=1
+for n in 4 5 6; do
+    [ "$(sysof $n)" = "$(sysof 3)" ] || sys_same=0
+    tailof $n | grep -q '<plan_status>' || status_ok=0
+    [ "$(msgsof $n | grep -o '<plan_status>' | wc -l | tr -d ' ')" = 1 ] || status_ok=0
+done
+check "planok: system prompt non-empty" [ -n "$(sysof 3)" ]
+check "planok: system prompt identical across plan steps" [ "$sys_same" = 1 ]
+check "planok: status pointer in system prompt" sh -c 'echo "$1" | grep -q "<plan_status> block"' x "$(sysof 3)"
+check "planok: no step state in system prompt" sh -c '! echo "$1" | grep -q -e "CURRENT STEP [0-9]" -e "<plan title="' x "$(sysof 5)"
+check "planok: plan_status once, in the last user message" [ "$status_ok" = 1 ]
+check "planok: step 2 status in last message" sh -c 'echo "$1" | grep -q "CURRENT STEP 2: Create files"' x "$(tailof 5)"
 
 # 21. done without evidence is rejected; model stops early -> tinycode nudges it on
 setup plannudge
@@ -395,7 +414,7 @@ resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"First\",\"filename\":\"first-
 resp_tool "$S/resp_2" p2 create_plan "{\"title\":\"Revised\",\"filename\":\"other-name\",\"steps\":$STEPS}"
 resp_text "$S/resp_3" "OK, stopping."
 start_mock
-run_tc_stdin '/plan do x\nn\nmake it shorter\nn\n\n/exit\n'
+run_tc_stdin '/plan feature do x\nn\nmake it shorter\nn\n\n/exit\n'
 stop_mock
 check "planfb: feedback sent" has "$T/log/req_2.json" 'make it shorter'
 check "planfb: still in plan mode" has "$T/log/req_2.json" 'PLAN MODE is active'
@@ -415,7 +434,7 @@ check "todo: done saved" has "$T/work/plans/t.json" '"note":"checked by hand"'
 check "todo: added step" has "$T/work/plans/t.json" '"title":"Three","detail":"","done_when":"z exists"'
 check "todo: skip saved" has "$T/work/plans/t.md" '\[-\] \*\*2. Two'
 check "todo: progress shown" has "$T/out" 'T  \[2/3\]'
-check "todo: template created" [ -f "$T/home/.tinycode/plan-template.md" ]
+check "todo: template created" [ -f "$T/home/.tinycode/plan-templates/feature.md" ]
 check "todo: template content" has "$T/out" 'Environment check'
 
 # 22. skills: listed in system prompt, loaded via tool, /skills, /<skill> args
@@ -498,7 +517,7 @@ setup planyes
 resp_text "$S/resp_1" "Here is my plan: 1. do x. Shall I proceed?"
 resp_text "$S/resp_2" "ok"
 start_mock
-run_tc_stdin '/plan do x\nano\n/exit\n'
+run_tc_stdin '/plan feature do x\nano\n/exit\n'
 stop_mock
 check "planyes: approval hint" has "$T/log/req_2.json" 'Call create_plan now'
 check "planyes: no hint outside plan" hasnt "$T/log/req_1.json" 'Call create_plan now'
@@ -535,18 +554,20 @@ freeform
 resp_tool "$S/resp_1" p1 create_plan "{\"filename\":\".md\",\"title\":\"Dice STL Generator\",\"steps\":$STEPS}"
 resp_text "$S/resp_2" "saved"
 start_mock
-run_tc -p "/plan dice"
+run_tc -p "/plan feature dice"
 stop_mock
 check "planhead: named from title" [ -f "$T/work/plans/dice-stl-generator.json" ]
 
-# 30. default template: phases are enforced and shown
+# 30a. classic phase template: phases are enforced and shown
 setup phases
+mkdir -p "$T/home/.tinycode"
+printf '## Phases\n- environment: Environment check - tools\n- analysis: Analysis of the current state - inspect\n- design: Solution design - decide\n- implementation: Implementation - code\n- build: Build - build\n- tests: Tests - test\n- docs?: Documentation - readme\n' > "$T/home/.tinycode/plan-template.md"
 resp_tool "$S/resp_1" p1 create_plan '{"title":"Tetris","steps":[{"phase":"environment","title":"Check cc","done_when":"cc works"},{"phase":"implementation","title":"Code","done_when":"builds"}]}'
 FULL='{"title":"Tetris","filename":"tetris","steps":[{"phase":"environment","title":"Check cc","done_when":"cc works"},{"phase":"analysis","title":"Look at dir","done_when":"listed"},{"phase":"design","title":"Pick files","done_when":"decided"},{"phase":"implementation","title":"Code","done_when":"compiles"},{"phase":"build","title":"make","done_when":"make ok"},{"phase":"tests","title":"Tests","done_when":"tests pass"},{"phase":"docs","title":"README","done_when":"README exists"}]}'
 resp_tool "$S/resp_2" p2 create_plan "$FULL"
 resp_text "$S/resp_3" "saved"
 start_mock
-run_tc -p "/plan tetris"
+run_tc -p "/plan feature tetris"
 stop_mock
 check "phases: template phases in prompt" has "$T/log/req_1.json" 'analysis: Analysis of the current state'
 check "phases: missing phase rejected" has "$T/log/req_2.json" 'no step for the required phase \\"analysis\\"'
@@ -554,6 +575,58 @@ check "phases: plan saved" [ -f "$T/work/plans/tetris.json" ]
 check "phases: md grouped by phase" has "$T/work/plans/tetris.md" '## Solution design'
 check "phases: json keeps phase" has "$T/work/plans/tetris.json" '"phase":"build"'
 check "phases: checklist grouped" has "$T/err" 'Analysis of the current state'
+
+# 30b. SDLC default template: questions, requirements, docs, iterations, gates, verification
+setup sdlc
+REQ='"requirements":[{"id":"R1","text":"adds two numbers","acceptance":"./calc 2 + 3 prints 5"}]'
+PREP='"steps":[{"phase":"environment","title":"Check cc","done_when":"cc works"},{"phase":"analysis","title":"Look around","done_when":"dir listed"},{"phase":"design","title":"Pick files","done_when":"calc.c decided"}]'
+resp_tool "$S/resp_1" q1 create_plan '{"title":"Calc","questions":["Support decimals?"]}'
+resp_tool "$S/resp_2" p1 create_plan "{\"title\":\"Calc\",\"filename\":\"calc\",$REQ,$PREP,\"iterations\":[{\"title\":\"Addition\",\"covers\":[\"R1\"],\"detail\":\"calc.c\",\"test\":\"./calc 2 + 3\"}]}"
+resp_tool "$S/resp_3" s1 update_step '{"id":1,"status":"done","note":"cc 15"}'
+resp_tool "$S/resp_4" s2 update_step '{"id":2,"status":"done","note":"empty dir"}'
+resp_tool "$S/resp_5" d1 write_file '{"path":"plans/calc.analysis.md","content":"# Analysis\n\n## Current state\nEmpty directory, nothing to reuse.\n\n## Relevant files\nNone yet.\n\n## Constraints and risks\nOnly cc is available.\n"}'
+resp_tool "$S/resp_6" s2b update_step '{"id":2,"status":"done","note":"empty dir, see analysis doc"}'
+resp_tool "$S/resp_7" c1 confirm_plan '{"summary":"plan holds"}'
+resp_tool "$S/resp_8" d2 write_file '{"path":"plans/calc.design.md","content":"# Design\n\n## Structure\nOne program.\n\n## Files\ncalc.c, Makefile\n\n## Interfaces\nmain(argc, argv)\n\n## Requirements coverage\nR1: calc.c main\n"}'
+resp_tool "$S/resp_9" s3 update_step '{"id":3,"status":"done","note":"single calc.c"}'
+resp_tool "$S/resp_10" c2 confirm_plan '{"summary":"plan holds"}'
+resp_tool "$S/resp_11" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
+resp_tool "$S/resp_12" s4 update_step '{"id":4,"status":"done","note":"written"}'
+resp_tool "$S/resp_13" s5 update_step '{"id":5,"status":"done","note":"built"}'
+resp_tool "$S/resp_14" b1 bash '{"command":"true"}'
+resp_tool "$S/resp_15" s5b update_step '{"id":5,"status":"done","note":"built"}'
+resp_tool "$S/resp_16" b2 bash '{"command":"true"}'
+resp_tool "$S/resp_17" s6 update_step '{"id":6,"status":"done","note":"tests ok"}'
+resp_tool "$S/resp_18" s7 update_step '{"id":7,"status":"done","note":"reviewed"}'
+resp_tool "$S/resp_19" r1 read_file '{"path":"calc.c"}'
+resp_tool "$S/resp_20" s7b update_step '{"id":7,"status":"done","note":"no issues"}'
+resp_tool "$S/resp_21" s8 update_step '{"id":8,"status":"done","note":"verified"}'
+resp_tool "$S/resp_22" v1 verify_requirement '{"id":"R1","status":"verified","evidence":"./calc 2 + 3 printed 5"}'
+resp_tool "$S/resp_23" s8b update_step '{"id":8,"status":"done","note":"R1 verified"}'
+resp_text "$S/resp_24" "finished"
+start_mock "mode = auto"
+run_tc_stdin '/plan feature kalkulacka\nno decimals\ny\n/exit\n'
+stop_mock
+check "sdlc: question asked" has "$T/out" 'Q1: Support decimals?'
+check "sdlc: answer sent" has "$T/log/req_2.json" 'A: no decimals'
+check "sdlc: template is SDLC" has "$T/log/req_1.json" 'iterations: Iterations'
+check "sdlc: requirements shown" has "$T/out" 'R1'
+check "sdlc: approval sent" has "$T/log/req_3.json" 'approved the plan'
+check "sdlc: analysis doc demanded" has "$T/log/req_5.json" 'write its document first: plans/calc.analysis.md'
+check "sdlc: doc path in prompt" has "$T/log/req_4.json" 'produces the document plans/calc.analysis.md'
+check "sdlc: analysis checkpoint" has "$T/log/req_7.json" 'CHECKPOINT: phase'
+check "sdlc: doc content at checkpoint" has "$T/log/req_7.json" 'Only cc is available.'
+check "sdlc: docs listed in journal" has "$T/log/req_11.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
+check "sdlc: build needs command" has "$T/log/req_14.json" 'needs a successful command'
+check "sdlc: review needs reading" has "$T/log/req_19.json" 'read_file these files'
+check "sdlc: review refers to design" has "$T/log/req_19.json" 'Check the code against the design in plans/calc.design.md'
+check "sdlc: verification gate" has "$T/log/req_22.json" 'R1 (not verified)'
+check "sdlc: requirement verified" has "$T/work/plans/calc.json" '"status":"verified","evidence":"./calc 2 + 3 printed 5"'
+check "sdlc: md iteration header" has "$T/work/plans/calc.md" '### Iteration 1: Addition (R1)'
+check "sdlc: md requirements" has "$T/work/plans/calc.md" '## Requirements (1/1 verified)'
+check "sdlc: md links docs" has "$T/work/plans/calc.md" '\[calc.design.md\](calc.design.md)'
+check "sdlc: complete" has "$T/out" 'plan complete'
+check "sdlc: no extra requests" [ ! -f "$T/log/req_25.json" ]
 
 # 31. output limit: text-only cut-off -> nudge and continue; truncated tool call not run
 setup maxtok
@@ -614,7 +687,212 @@ check "pickera: /v1/models with key" has "$T/log/req_1.head" 'x-api-key: test-ke
 check "pickera: display names" has "$T/out" 'Claude Y'
 check "pickera: hint in -p mode" has "$T/out" 'use /model <number>'
 
+# 35. checkpoint after a (review) phase: work is held until confirm_plan, diff shown
+setup checkpoint
+mkdir -p "$T/work/plans"
+printf '{"title":"C","phases":[{"key":"analysis","title":"Analysis","review":true},{"key":"implementation","title":"Impl"},{"key":"tests","title":"Tests"}],"steps":[{"id":1,"phase":"analysis","title":"Analyse","done_when":"read","status":"pending"},{"id":2,"phase":"implementation","title":"Code","done_when":"builds","status":"pending"},{"id":3,"phase":"tests","title":"Test","done_when":"pass","status":"pending"}]}' > "$T/work/plans/c.json"
+resp_tool "$S/resp_1" u1 update_step '{"id":1,"status":"done","note":"parser lives in p.c"}'
+resp_tool "$S/resp_2" u2 update_step '{"id":2,"status":"in_progress"}'
+resp_tool "$S/resp_3" a1 add_step '{"after":2,"title":"Refactor p.c","done_when":"p.c split"}'
+resp_tool "$S/resp_4" c1 confirm_plan '{"summary":"p.c needs a refactor first"}'
+resp_tool "$S/resp_5" u3 update_step '{"id":2,"status":"done","note":"ok"}'
+resp_tool "$S/resp_6" u4 update_step '{"id":4,"status":"done","note":"split"}'
+resp_tool "$S/resp_7" u5 update_step '{"id":3,"status":"done","note":"pass"}'
+resp_text "$S/resp_8" "done"
+start_mock "mode = auto"
+run_tc_stdin '/plan resume c\ny\n/exit\n'
+stop_mock
+check "checkpoint: started after analysis" has "$T/log/req_2.json" 'CHECKPOINT: phase'
+check "checkpoint: findings in prompt" has "$T/log/req_2.json" '1. Analyse: parser lives in p.c'
+check "checkpoint: next step held" has "$T/log/req_3.json" 'review the remaining steps first'
+check "checkpoint: diff shown" has "$T/out" '+ 4. Refactor p.c'
+check "checkpoint: reason shown" has "$T/out" 'p.c needs a refactor first'
+check "checkpoint: confirmed" has "$T/log/req_5.json" 'Checkpoint confirmed (1 change)'
+check "checkpoint: plan completes" has "$T/out" 'plan complete'
+check "checkpoint: confirm_plan offered at the checkpoint" has "$T/log/req_2.json" '"name":"confirm_plan"'
+check "checkpoint: confirm_plan hidden before it" hasnt "$T/log/req_1.json" '"name":"confirm_plan"'
+
+# 36. plan journal: actions logged automatically, notes kept, visible after /compact
+setup journal
+mkdir -p "$T/work/plans"
+printf '{"title":"J","steps":[{"id":1,"title":"Make file","done_when":"a.txt","status":"in_progress"},{"id":2,"title":"Check","done_when":"ok","status":"pending"}]}' > "$T/work/plans/j.json"
+resp_tool "$S/resp_1" w1 write_file '{"path":"a.txt","content":"x"}'
+resp_tool "$S/resp_2" b1 bash '{"command":"cat a.txt"}'
+resp_tool "$S/resp_3" n1 plan_note '{"text":"a.txt holds the config"}'
+resp_tool "$S/resp_4" u1 update_step '{"id":1,"status":"done","note":"a.txt exists"}'
+resp_text "$S/resp_5" "pausing"
+resp_text "$S/resp_6" "SUMMARY"
+resp_tool "$S/resp_7" u2 update_step '{"id":2,"status":"done","note":"ok"}'
+resp_text "$S/resp_8" "done"
+start_mock "mode = auto
+goal_max_turns = 0"
+run_tc_stdin '/plan resume j\n/compact\n/plan resume j\n/exit\n'
+stop_mock
+check "journal: write logged" has "$T/work/plans/j.json" '"log":"wrote a.txt\\nran `cat a.txt` -> exit 0"'
+check "journal: note saved" has "$T/work/plans/j.json" '"notes":"\[step 1\] a.txt holds the config"'
+check "journal: in prompt" has "$T/log/req_4.json" 'did: wrote a.txt; ran `cat a.txt` -> exit 0'
+check "journal: survives compaction" has "$T/log/req_7.json" 'a.txt holds the config'
+check "journal: md has log" has "$T/work/plans/j.md" '    - wrote a.txt'
+check "journal: note tool offered" has "$T/log/req_1.json" '"name":"plan_note"'
+
+# 37. GitHub tools and web_fetch against the mock (via --run-tool)
+setup web
+printf '200\nContent-Type: application/json\n\n{"total_count":1,"items":[{"path":"src/ssl.c","repository":{"full_name":"acme/tls"},"text_matches":[{"fragment":"br_sslio_init(&ioc, &sc.eng,\\n    low_read, NULL);"}]}]}' > "$S/resp_1"
+printf '200\nContent-Type: application/json\n\n{"total_count":2,"items":[{"full_name":"antirez/linenoise","stargazers_count":3900,"language":"C","pushed_at":"2026-01-02T00:00:00Z","description":"A small readline replacement"}]}' > "$S/resp_2"
+printf '200\nContent-Type: application/json\n\n[{"name":"src","type":"dir"},{"name":"README.md","type":"file","size":120}]' > "$S/resp_3"
+printf '200\nContent-Type: application/json\n\n{"type":"file","size":24,"download_url":"https://raw.githubusercontent.com/acme/tls/main/README.md"}' > "$S/resp_4"
+printf '200\nContent-Type: text/plain\n\n# TLS lib\nline two\n' > "$S/resp_5"
+printf '302\nLocation: /docs/page\n\n' > "$S/resp_6"
+printf '200\nContent-Type: text/html; charset=utf-8\n\n<html><head><title>Doc</title><script>var x=1;</script><style>p{}</style></head><body><h1>Hello &amp; welcome</h1><p>First&nbsp;para &lt;b&gt;</p><ul><li>one</li><li>two</li></ul><!-- c --></body></html>' > "$S/resp_7"
+start_mock
+B="http://127.0.0.1:$PORT"
+(cd "$T/work" && GITHUB_TOKEN=tok123 TINYCODE_GITHUB_API=$B TINYCODE_GITHUB_RAW=$B "$TC" --run-tool github_search_code '{"query":"br_sslio_init","language":"c"}' > "$T/o1" 2>&1)
+(cd "$T/work" && GITHUB_TOKEN=tok123 TINYCODE_GITHUB_API=$B "$TC" --run-tool github_search_repos '{"query":"readline"}' > "$T/o2" 2>&1)
+(cd "$T/work" && GITHUB_TOKEN=tok123 TINYCODE_GITHUB_API=$B "$TC" --run-tool github_read '{"repo":"https://github.com/acme/tls.git","path":""}' > "$T/o3" 2>&1)
+(cd "$T/work" && GITHUB_TOKEN=tok123 TINYCODE_GITHUB_API=$B TINYCODE_GITHUB_RAW=$B "$TC" --run-tool github_read '{"repo":"acme/tls","path":"README.md"}' > "$T/o4" 2>&1)
+(cd "$T/work" && "$TC" --run-tool web_fetch "{\"url\":\"$B/start\"}" > "$T/o5" 2>&1)
+(cd "$T/work" && env -i HOME="$T/home" PATH=/usr/bin:/bin "$TC" --run-tool github_search_code '{"query":"x"}' > "$T/o6" 2>&1)
+stop_mock
+check "web: code search query" has "$T/log/req_1.head" 'GET /search/code?per_page=10&q=br_sslio_init%20language%3Ac'
+check "web: token sent" has "$T/log/req_1.head" 'Authorization: Bearer tok123'
+check "web: text-match accept" has "$T/log/req_1.head" 'text-match'
+check "web: code result" has "$T/o1" 'acme/tls  src/ssl.c'
+check "web: fragment shown" has "$T/o1" '| br_sslio_init(&ioc'
+check "web: repos result" has "$T/o2" 'antirez/linenoise'
+check "web: repos sorted by stars" has "$T/log/req_2.head" 'sort=stars'
+check "web: url normalized + dir list" has "$T/log/req_3.head" 'GET /repos/acme/tls/contents/ '
+check "web: dir entries" has "$T/o3" 'src/'
+check "web: raw download" has "$T/log/req_5.head" 'GET /acme/tls/main/README.md'
+check "web: file numbered" has "$T/o4" '     2	line two'
+check "web: redirect followed" has "$T/log/req_7.head" 'GET /docs/page'
+check "web: html to text" has "$T/o5" '# Hello & welcome'
+check "web: entities" has "$T/o5" 'First para <b>'
+check "web: list items" has "$T/o5" '- two'
+check "web: script removed" hasnt "$T/o5" 'var x'
+check "web: final url shown" has "$T/o5" 'URL: http://127.0.0.1'
+check "web: no token message" has "$T/o6" 'needs a GitHub token'
+
+# 38. web tools are offered to the model, and can be switched off
+setup webcfg
+resp_text "$S/resp_1" "a"
+resp_text "$S/resp_2" "b"
+start_mock
+run_tc -p "x"
+cp "$T/log/req_1.json" "$T/r1"
+echo "web_tools = off" >> "$T/cfg"
+run_tc -p "y"
+stop_mock
+check "webcfg: tools offered" has "$T/r1" '"name":"github_search_code"'
+check "webcfg: web_fetch offered" has "$T/r1" '"name":"web_fetch"'
+check "webcfg: switched off" hasnt "$T/log/req_2.json" '"name":"web_fetch"'
+
+# 39. the model chooses the plan type itself
+setup ptype
+resp_tool "$S/resp_1" p0 create_plan '{"title":"x","steps":[{"title":"a","done_when":"b"},{"title":"c","done_when":"d"}]}'
+resp_tool "$S/resp_2" t1 choose_plan_type '{"type":"research","reason":"a question to answer"}'
+resp_tool "$S/resp_3" p1 create_plan '{"title":"TLS libs","filename":"tls-libs","requirements":[{"id":"Q1","text":"Which TLS lib fits PPC?","acceptance":"a named library with reasons"}],"steps":[{"phase":"scope","title":"Scope","done_when":"written"},{"phase":"sources","title":"Find","done_when":"3 sources"},{"phase":"analysis","title":"Compare","done_when":"compared"},{"phase":"report","title":"Report","done_when":"REPORT.md"}]}'
+resp_text "$S/resp_4" "saved"
+start_mock
+run_tc -p "/plan zjisti jakou TLS knihovnu pouzit na PowerPC"
+stop_mock
+check "ptype: catalogue offered" has "$T/log/req_1.json" '- bugfix: fix a bug'
+check "ptype: choose tool offered" has "$T/log/req_1.json" '"name":"choose_plan_type"'
+check "ptype: create without type refused" has "$T/log/req_2.json" 'Choose the plan type first'
+check "ptype: research template shown" has "$T/log/req_3.json" 'plan type: research'
+check "ptype: report path in template" has "$T/log/req_3.json" 'research/{plan}/REPORT.md'
+check "ptype: plan saved with type" has "$T/work/plans/tls-libs.json" '"type":"research"'
+check "ptype: md shows type" has "$T/work/plans/tls-libs.md" 'Type: research'
+check "ptype: report doc linked" has "$T/work/plans/tls-libs.md" 'REPORT.md'
+
+# 40. /plan bug: reproduce (must fail) -> root cause -> fix -> same repro passes -> regression -> review
+setup bugfix
+STEPS='"steps":[{"phase":"environment","title":"env","done_when":"ok"},{"phase":"reproduce","title":"Reproduce","done_when":"fails"},{"phase":"rootcause","title":"Root cause","done_when":"found"},{"phase":"fix","title":"Fix","done_when":"fixed"},{"phase":"verify","title":"Verify","done_when":"passes"},{"phase":"regression","title":"Regression test","done_when":"test"},{"phase":"review","title":"Review","done_when":"read"}]'
+resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Missing file bug\",\"filename\":\"missing\",$STEPS}"
+resp_tool "$S/resp_2" s1 update_step '{"id":1,"status":"done","note":"sh ok"}'
+resp_tool "$S/resp_3" d1 write_file '{"path":"plans/missing.bug.md","content":"# Bug\n## Symptom\nfixed.txt is missing\n## Expected behaviour\nfile exists\n## Reproduction\ntest -f fixed.txt\n"}'
+resp_tool "$S/resp_4" b1 bash '{"command":"test -f fixed.txt"}'
+resp_tool "$S/resp_5" s2 update_step '{"id":2,"status":"done","note":"reproduced: exit 1"}'
+resp_tool "$S/resp_6" d2 write_file '{"path":"plans/missing.rootcause.md","content":"# RC\n## Root cause\nnobody creates it\n## All occurrences\nonly here\n## Fix strategy\ncreate it\n"}'
+resp_tool "$S/resp_7" s3 update_step '{"id":3,"status":"done","note":"never created"}'
+resp_tool "$S/resp_8" c1 confirm_plan '{"summary":"plan holds"}'
+resp_tool "$S/resp_9" w1 write_file '{"path":"fixed.txt","content":"ok"}'
+resp_tool "$S/resp_10" s4 update_step '{"id":4,"status":"done","note":"created"}'
+resp_tool "$S/resp_11" b2 bash '{"command":"true"}'
+resp_tool "$S/resp_12" s5 update_step '{"id":5,"status":"done","note":"tests pass"}'
+resp_tool "$S/resp_13" b3 bash '{"command":"test -f fixed.txt"}'
+resp_tool "$S/resp_14" s5b update_step '{"id":5,"status":"done","note":"repro passes"}'
+resp_tool "$S/resp_15" b4 bash '{"command":"true"}'
+resp_tool "$S/resp_16" s6 update_step '{"id":6,"status":"done","note":"regression test runs"}'
+resp_tool "$S/resp_17" s7 update_step '{"id":7,"status":"done","note":"reviewed"}'
+resp_tool "$S/resp_18" r1 read_file '{"path":"fixed.txt"}'
+resp_tool "$S/resp_19" s7b update_step '{"id":7,"status":"done","note":"fix is right"}'
+resp_text "$S/resp_20" "fixed"
+start_mock "mode = auto"
+run_tc_stdin '/plan bug fixed.txt chybi\ny\n/exit\n'
+stop_mock
+check "bugfix: type from command" has "$T/out" 'plan type: bugfix'
+check "bugfix: bug template used" has "$T/log/req_1.json" 'plan type: bugfix'
+check "bugfix: no catalogue when type given" hasnt "$T/log/req_1.json" 'call choose_plan_type with the best'
+check "bugfix: repro must fail hint" has "$T/log/req_3.json" 'reproduction that FAILS'
+check "bugfix: repro saved" has "$T/work/plans/missing.json" '"repro":"test -f fixed.txt"'
+check "bugfix: rootcause checkpoint" has "$T/log/req_8.json" 'CHECKPOINT'
+check "bugfix: repro must pass again" has "$T/log/req_13.json" 'exactly `test -f fixed.txt`'
+check "bugfix: review must read fix" has "$T/log/req_18.json" 'read_file these changed files first: fixed.txt'
+check "bugfix: complete" has "$T/out" 'plan complete'
+check "bugfix: type in json" has "$T/work/plans/missing.json" '"type":"bugfix"'
+
+# 41. download saves the file unchanged
+setup download
+printf '200\nContent-Type: application/octet-stream\n\nBINARY\001\002DATA' > "$S/resp_1"
+start_mock
+(cd "$T/work" && "$TC" --run-tool download "{\"url\":\"http://127.0.0.1:$PORT/f.bin\",\"path\":\"research/x/sources/f.bin\"}" > "$T/o" 2>&1)
+stop_mock
+check "download: saved" [ -f "$T/work/research/x/sources/f.bin" ]
+check "download: bytes intact" [ "$(wc -c < "$T/work/research/x/sources/f.bin" | tr -d ' ')" = 12 ]
+check "download: message" has "$T/o" 'Saved research/x/sources/f.bin (12 bytes'
+
+# 42. /plan types lists the catalogue
+setup ptypes
+start_mock
+run_tc -p "/plan types"
+stop_mock
+check "ptypes: research listed" has "$T/out" '- research:'
+check "ptypes: refactor listed" has "$T/out" '- refactor:'
+
+# 43. small-model helpers: think=auto, phase tool groups, step_context=fresh, repo map
+setup smallm
+mkdir -p "$T/work/plans" "$T/work/src"
+printf 'int helper(void)\n{\n    return 1;\n}\n' > "$T/work/src/main.c"
+printf '{"title":"S","task":"small model task","type":"feature","phases":[{"key":"environment","title":"Environment check","desc":"x","tools":"read,bash"},{"key":"impl","title":"Implementation","desc":"y","tools":"read,write,bash"}],"steps":[{"id":1,"phase":"environment","title":"Check","done_when":"cc runs","status":"pending"},{"id":2,"phase":"impl","title":"Write","done_when":"a.txt exists","status":"pending"}]}' > "$T/work/plans/s.json"
+resp_tool "$S/resp_1" b1 bash '{"command":"echo checked"}'
+resp_tool "$S/resp_2" g1 web_fetch '{"url":"http://example.invalid/"}'
+resp_tool "$S/resp_3" u1 update_step '{"id":1,"status":"done","note":"cc ok"}'
+resp_tool "$S/resp_4" w1 write_file '{"path":"a.txt","content":"x"}'
+resp_tool "$S/resp_5" u2 update_step '{"id":2,"status":"done","note":"a.txt written"}'
+resp_text "$S/resp_6" "finished"
+start_mock "mode = auto
+mock.think = auto
+step_context = fresh"
+run_tc -p "/plan resume s"
+stop_mock
+check "smallm: phase tools: no write_file in environment" hasnt "$T/log/req_1.json" '"name":"write_file"'
+check "smallm: phase tools: bash offered" has "$T/log/req_1.json" '"name":"bash"'
+check "smallm: phase tools: plan tools kept" has "$T/log/req_1.json" '"name":"update_step"'
+check "smallm: think on at turn start" has "$T/log/req_1.json" '"thinking":{"type":"enabled"'
+check "smallm: think off after a routine tool" has "$T/log/req_2.json" '"thinking":{"type":"disabled"}'
+check "smallm: tool outside phase refused" has "$T/log/req_3.json" 'not available in the current plan phase'
+check "smallm: think on after a tool error" has "$T/log/req_3.json" '"thinking":{"type":"enabled"'
+check "smallm: context reset after step" has "$T/log/req_4.json" 'plan step 1 is finished'
+check "smallm: history cleared" hasnt "$T/log/req_4.json" '"tool_use"'
+check "smallm: journal kept" has "$T/log/req_4.json" 'cc ok'
+check "smallm: next phase tools" has "$T/log/req_4.json" '"name":"write_file"'
+check "smallm: think on for a new step" has "$T/log/req_4.json" '"thinking":{"type":"enabled"'
+check "smallm: plan completes" has "$T/err" 'plan complete'
+check "smallm: reset notice" has "$T/err" 'context cleared'
+check "smallm: repo map in system prompt" has "$T/log/req_1.json" 'src/main.c: helper'
+check "smallm: repo map stable" [ "$(sed -n 's/.*"system":\(.*\),"tools":.*/\1/p' "$T/log/req_1.json")" = "$(sed -n 's/.*"system":\(.*\),"tools":.*/\1/p' "$T/log/req_2.json")" ]
+
 T=
-rm -rf "$ROOT"
+[ -n "$KEEP" ] || rm -rf "$ROOT"
 echo "e2e tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

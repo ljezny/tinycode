@@ -28,7 +28,8 @@ static void print_help(void)
     printf("  /plan <task>             structured plan (read-only), approve, then step-by-step execution\n");
     printf("  /plan, /plan off         toggle / leave plan mode\n");
     printf("  /plan resume [name]      load a saved plan (default: latest) and continue it\n");
-    printf("  /plan template           show / create the editable plan template\n");
+    printf("  /plan [type] <task>      type: feature, bug, research, refactor (default: model picks)\n");
+    printf("  /plan types              list plan types;  /plan template [type]  edit a template\n");
     printf("  /todo                    show the plan;  /todo done|undo|skip <n> [note], /todo add <title>\n");
     printf("  /skills                  list skills; /<skill> [args] runs one\n");
     printf("  /image <path> [text]     attach an image (or write @path / drag a file into a message)\n");
@@ -304,12 +305,26 @@ int command_run(agent_t *a, const char *line)
             }
             rc = agent_user_turn(a, "Continue executing the plan from the current step.");
             return rc == 0 ? CMD_OK : CMD_ERROR;
-        } else if (!strcmp(arg, "template")) {
-            const char *src, *home = getenv("HOME");
-            char *t = tplan_template(&src);
+        } else if (!strcmp(arg, "types")) {
+            buf_t cat;
+            buf_init(&cat);
+            tplan_types_catalogue(&cat);
+            fputs(buf_str(&cat), stdout);
+            buf_free(&cat);
+        } else if (!strncmp(arg, "template", 8) && (arg[8] == 0 || arg[8] == ' ')) {
+            const char *src = "built-in", *home = getenv("HOME"), *ty = arg + 8, *canon;
+            char *t;
+            while (*ty == ' ') ty++;
+            canon = *ty ? tplan_type_name(ty) : "feature";
+            if (!canon) {
+                printf("unknown plan type '%s' (see /plan types)\n", ty);
+                return CMD_ERROR;
+            }
+            t = tplan_template_for(canon, &src);
+            if (!t) t = xstrdup("");
             if (!strcmp(src, "built-in") && home) {
                 char path[1100];
-                snprintf(path, sizeof path, "%s/.tinycode/plan-template.md", home);
+                snprintf(path, sizeof path, "%s/.tinycode/plan-templates/%s.md", home, canon);
                 tc_mkdirs_for(path);
                 if (tc_write_file(path, t, strlen(t)) == 0) {
                     printf("created %s from the built-in template - edit it to change how "
@@ -322,10 +337,28 @@ int command_run(agent_t *a, const char *line)
             fputs(t, stdout);
             free(t);
         } else {
+            /* "/plan bug <task>": optional plan type as the first word */
+            char first[40];
+            const char *rest = arg, *canon = NULL;
+            size_t n = 0;
+            while (arg[n] && arg[n] != ' ' && n < sizeof first - 1) { first[n] = arg[n]; n++; }
+            first[n] = 0;
+            if (arg[n] == ' ') {
+                canon = tplan_type_name(first);
+                if (canon) {
+                    rest = arg + n;
+                    while (*rest == ' ') rest++;
+                }
+            }
             free(a->plan_task);
-            a->plan_task = xstrdup(arg);
+            a->plan_task = xstrdup(rest);
             agent_set_plan_mode(a, 1);
-            return agent_user_turn(a, arg) == 0 ? CMD_OK : CMD_ERROR;
+            a->plan_type[0] = 0;
+            if (canon) {
+                tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);
+                printf("plan type: %s\n", canon);
+            }
+            return agent_user_turn(a, rest) == 0 ? CMD_OK : CMD_ERROR;
         }
     } else if (!strcmp(cmd, "todo")) {
         char sub[16], note[1024];

@@ -7,7 +7,8 @@ i na PowerPC iMacu G4 s Mac OS X 10.4/10.5.
 - **Modely:** Anthropic API (`api.anthropic.com`, HTTPS) a **Ollama** (≥ 0.14) přes
   stejné Messages API (`/v1/messages`). Ollama v LAN jede přes čisté HTTP,
   takže na starém stroji nepotřebuje TLS.
-- **Nástroje:** `bash`, `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`.
+- **Nástroje:** `bash`, `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`,
+  `github_search_code`, `github_search_repos`, `github_read`, `web_fetch`, `download`.
 - **Příkazy:** `/plan`, `/goal`, skilly (`/skills`, `/<skill>`), `/compact`, `/model`, `/profile`, `/models`, `/mode`,
   `/cost`, `/init`, `/clear`, `/help`, `/exit`.
 - **TLS:** vendorovaný BearSSL (výchozí, TLS 1.2), volitelně OpenSSL, nebo bez TLS.
@@ -106,10 +107,42 @@ anthropic.model = claude-sonnet-5-5
 # lan.model = muj-model
 ```
 
-Globálně ještě `compact_at = 80`, `plans_dir = plans`, `plan_remind = 6`.
+Globálně ještě `compact_at = 80`, `plans_dir = plans`, `plan_remind = 6`,
+`phase_tools = 1`, `step_context = auto`, `repo_map = 1` (viz níže).
 
 Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, `detect_context`
-(prompt caching), `require_key`, `context_limit`, `price_in`, `price_out` (USD za 1M tokenů).
+(prompt caching), `require_key`, `context_limit`, `think`, `price_in`, `price_out` (USD za 1M tokenů).
+
+### Pomoc menším modelům (rychlost a spolehlivost)
+
+- **Stabilní začátek promptu:** systémový prompt se mezi kroky nemění. Stav plánu
+  (aktuální krok, deník) chodí jako blok `<plan_status>` na konci poslední zprávy
+  a do historie se neukládá. Ollama tak znovu použije už spočítaný začátek konverzace
+  (KV cache) a u Anthropicu funguje prompt caching.
+- **`<profil>.think = auto`** (jen Ollama): model přemýšlí jen tam, kde se to vyplatí.
+  Přemýšlení je zapnuté na začátku tahu, na novém kroku plánu, v plánovacím režimu,
+  v kontrolním bodě, ve fázích s dokumentem, review nebo ověřováním a po chybě
+  nástroje. U běžných kol s nástroji je vypnuté. Po zacyklení nebo useknutí odpovědi
+  je vypnuté vždy. Další hodnoty: `on`, `off` a `model` (výchozí: pole
+  `thinking` se neposílá).
+- **`phase_tools = 1`:** v každé fázi plánu dostane model jen skupiny nástrojů ze
+  šablony, `(tools: read, write, bash, web)`. Například prostředí má `read, bash`
+  a implementace nemá webové nástroje. `confirm_plan` je k dispozici jen v kontrolním
+  bodě, `verify_requirement` jen u plánů s požadavky. Volání jiného nástroje vrátí
+  vysvětlení, které skupiny teď platí.
+- **`step_context = auto | fresh | keep`:** po dokončení kroku plánu tinycode
+  konverzaci smaže a začne znovu se zadáním, poslední zprávou modelu a stavem plánu
+  (deník, poznámky, aktuální krok). Souhrn sestaví sám, bez volání modelu. `auto`
+  to dělá u modelů s kontextem do 40k vždy, jinak od 40 % zaplnění. `fresh` vždy,
+  `keep` nikdy.
+- **Zkrácený výstup příkazů:** dlouhý výstup `bash` se zkrátí na začátek, konec
+  a řádky s `error`/`warning`/`fail`… i s okolím. Celý výstup se uloží do
+  `.tinycode/out/<n>.log` a model dostane jeho cestu. Limit je asi 15 % kontextu
+  (6–30 KB).
+- **Mapa projektu (`repo_map = 1`):** do systémového promptu se jednou za sezení přidá
+  seznam zdrojových souborů a jejich hlavních definic (asi 4 % kontextu, nejvýš 8 KB).
+  Vynechává `vendor`, `build`, skryté adresáře a `.gitignore`. Nástroj `repo_map`
+  vrátí podrobnou mapu s čísly řádků, volitelně jen pro podadresář.
 
 Proměnné prostředí: `ANTHROPIC_API_KEY`, `OLLAMA_HOST`, `TINYCODE_PROFILE`,
 `TINYCODE_CA_FILE` / `SSL_CERT_FILE`, `NO_COLOR`.
@@ -156,6 +189,93 @@ tinycode stream přeruší a pošle mu pokyn, ať přestane přemýšlet a jedn�
 pokusech to vzdá. V plánovacím režimu se odpověď „ano/ok/yes“ v chatu převede na pokyn
 zavolat `exit_plan_mode`.
 
+**GitHub a web:** model umí hledat kód ve veřejných repozitářích (`github_search_code`,
+GitHub code search), hledat repozitáře (`github_search_repos`), číst soubory a adresáře
+(`github_read`) a stahovat stránky jako text (`web_fetch`, s přesměrováním a stránkováním).
+Jsou jen pro čtení, takže nepotřebují schválení a fungují i v plánovacím režimu. Hledání kódu
+potřebuje GitHub token: vezme se z `GITHUB_TOKEN`/`GH_TOKEN`, z `github_token` v configu,
+nebo automaticky z `gh auth token`. Token se posílá jen na `api.github.com`. Dotazy a URL
+odcházejí na externí služby; vypnout jde přes `web_tools = off`. Pro ladění:
+`tinycode --run-tool github_search_repos '{"query":"readline"}'`.
+
+**Typy plánů:** `/plan bug …`, `/plan research …`, `/plan refactor …`, `/plan feature …`,
+nebo jen `/plan …` a model si typ zvolí sám (`choose_plan_type`; typ uvidíš u schválení).
+`/plan types` vypíše typy, `/plan template <typ>` vytvoří upravitelnou kopii v
+`~/.tinycode/plan-templates/<typ>.md` (projekt: `.tinycode/plan-templates/`). Vlastní typ =
+nový soubor v té složce.
+
+| Typ | Průběh | Tvrdé kontroly |
+|---|---|---|
+| **feature** | požadavky → prostředí → analýza → návrh → iterace (implementace, build, test, review) → ověření | viz níže (SDLC) |
+| **bugfix** | prostředí → **reprodukce** → **příčina + všechny výskyty** → oprava → ověření → regresní test → review | reprodukční příkaz musí **selhat**; po opravě musí **ten samý** příkaz projít + testy; dokumenty `bug.md`, `rootcause.md` (Root cause, All occurrences, Fix strategy); review přečte všechny změněné soubory |
+| **research** | rozsah → zdroje → analýza → report → ověření | otázky Q1… jako požadavky; každá odpověď musí mít zdroj (URL nebo repo/cesta); výsledek `research/<plán>/REPORT.md` + stažené soubory v `research/<plán>/sources/` (nástroj `download`) |
+| **refactor** | prostředí → **baseline** (testy projdou před změnou) → analýza → iterace (změna, build, **celé** testy, review) → ověření | baseline i každá iterace musí projít testy; chování se nemění |
+
+Příznaky ve šablonách: `(run)` příkaz musí projít, `(run-fail)` příkaz musí selhat (stane se
+reprodukcí), `(repro)` reprodukce musí projít, `(readcode)` přečíst změněné soubory,
+`(sources)` odpovědi se zdrojem, `(doc cesta: sekce)` dokument (cesta s `/` je relativní k
+projektu, `{plan}` = název plánu), `(tools: read, write, bash, web)` skupiny nástrojů
+fáze (bez příznaku: všechny).
+
+**Plány podle SDLC (iterativně, typ feature):** stav plánu drží tinycode, ne model. Výchozí šablona je
+zabudovaná v binárce (není potřeba nic instalovat); přebije ji `~/.tinycode/plan-template.md`
+nebo `.tinycode/plan-template.md` v projektu:
+
+```
+Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
+ ├ Prostředí → Analýza (review, doc) → Návrh (review, doc)
+ ├ Iterace 1..n:  Implementace → Build (run) → Test (run) → Code review (readcode)
+ ├ Ověření: každý požadavek proti akceptačnímu kritériu (verify)
+ ├ Nasazení?      volitelné
+ └ Dokumentace?   volitelné
+```
+
+- *Požadavky:* `create_plan` obsahuje `requirements` (id, text, `acceptance` = jak to
+  ověřit). Nejasnosti model dá do `questions` a tinycode se tě na ně zeptá dřív, než plán
+  vznikne.
+- *Iterace:* model navrhne iterace (`title`, `covers` = id požadavků, `detail`, `test`)
+  a tinycode každou sám rozloží na fáze iterace ze šablony. Každý požadavek musí být
+  pokrytý iterací, jinak tinycode plán odmítne.
+- *Kontroly (tvrdé, nezávislé na poctivosti modelu):*
+  - `(run)` – build a test jde uzavřít jen tehdy, když v kroku proběhl příkaz s `exit 0`;
+  - `(readcode)` – code review jde uzavřít až po přečtení **všech** souborů změněných
+    v iteraci; když model při review něco opraví, musí znovu sestavit/otestovat;
+  - `(verify)` – ověřovací krok jde uzavřít, až má každý požadavek výsledek z
+    `verify_requirement` (verified s důkazem, nebo deferred s důvodem).
+- *Dokumenty fází* `(doc název: Sekce; Sekce)`: analýza zapíše `plans/<plán>.analysis.md`
+  (*Current state, Relevant files, Constraints and risks*), návrh `plans/<plán>.design.md`
+  (*Structure, Files, Interfaces, Requirements coverage*). Fázi nejde uzavřít, dokud dokument
+  neexistuje a nemá všechny sekce. Obsah dostane model při kontrolním bodu, cesty vidí
+  v deníku a code review se odkazuje na návrh. V `plans/<plán>.md` jsou na dokumenty odkazy.
+- *Kontrolní body* `(review)`: po analýze a návrhu model projde zbývající plán podle
+  zjištění (`add_step`, `edit_step`, `revise_plan` – umí nahradit i nedokončené iterace)
+  a zavolá `confirm_plan`; změny uvidíš jako rozdíl a schválíš.
+- *Deník:* tinycode u kroku zapisuje čtené/zapsané/upravené soubory a příkazy s výsledkem,
+  model si ukládá zjištění přes `plan_note`. Deník je v plánu a model ho vidí v každém
+  požadavku, takže přežije `/compact` i `/plan resume`.
+- *Provádění:* model vidí jen aktuální krok s kontextem (fáze, požadavky iterace,
+  soubory k review); po `plan_remind` akcích bez aktualizace dostane připomínku a když
+  skončí s otevřenými kroky, tinycode ho pošle dál. Zablokovaný krok běh zastaví.
+- *Zobrazení:* checklist podle fází a iterací, stav požadavků, `/todo`, stavový řádek.
+  Plán je v `plans/<název>.json` (zdroj pravdy) a `plans/<název>.md` (čitelný, s tabulkou
+  požadavků a důkazů).
+- *Šablona:* `/plan template` vytvoří `~/.tinycode/plan-template.md` k úpravě
+  (`.tinycode/plan-template.md` pro projekt). Sekce `## Phases` (příznaky `?`, `(review)`,
+  `(iterative)`, `(verify)`) a `## Iteration stages` (`(run)`, `(readcode)`). Šablona bez
+  `(iterative)` fáze = jednoduchý plán jen z kroků; bez sekce `## Phases` = volný plán.
+
+**Limit délky odpovědi (`max_tokens`):** výchozí je 32768 pro Ollamu a 32000 pro Anthropic
+(`<profil>.max_tokens` v configu). Když odpověď limit přesto vyčerpá, tinycode to nepřejde:
+bez volání nástroje pošle model pokračovat menšími kroky. Uříznuté volání nástroje
+(nekompletní JSON) nespustí a vrátí chybu s radou, ať velký soubor píše po částech
+(`write_file` s `append: true`). Model má v instrukcích psát kód rovnou do souborů,
+ne do přemýšlení.
+
+**Zacyklení:** když model začne generovat stále stejný text (typicky smyčka v přemýšlení),
+tinycode stream přeruší a pošle mu pokyn, ať přestane přemýšlet a jedná. Po třech
+pokusech to vzdá. V plánovacím režimu se odpověď „ano/ok/yes“ v chatu převede na pokyn
+zavolat `exit_plan_mode`.
+
 **Plány krok po kroku:** stav plánu drží tinycode, ne model.
 - *Fáze ze šablony* (výchozí: kontrola prostředí → analýza současného stavu → návrh řešení →
   implementace → sestavení → testy → dokumentace). Každý krok má `phase`, `title`, `detail`
@@ -167,6 +287,15 @@ zavolat `exit_plan_mode`.
 - *Připomínky:* po `plan_remind` (výchozí 6) akcích bez aktualizace plánu dostane model
   připomínku aktuálního kroku; když skončí s otevřenými kroky, tinycode ho popostrčí dál
   (max `goal_max_turns` kol). Zablokovaný krok (`blocked`) běh zastaví.
+- *Kontrolní body:* fáze označená v šabloně `(review)` (výchozí: analýza a návrh) končí
+  kontrolou. Než model smí začít další krok, musí projít zbývající kroky podle toho, co
+  zjistil: doplnit (`add_step`), upřesnit (`edit_step`), přeskočit nebo vše přepsat naráz
+  (`revise_plan`) a pak zavolat `confirm_plan` se zdůvodněním. Pokud se plán změnil, uvidíš
+  rozdíl (`+` přidáno, `~` změněno, `-` odebráno/přeskočeno) a schválíš ho.
+- *Deník:* tinycode u aktuálního kroku sám zapisuje, co model udělal (čtené, zapsané a upravené
+  soubory, spuštěné příkazy s výsledkem), a model si ukládá důležitá zjištění nástrojem
+  `plan_note`. Deník je v plánu (`.json`, `.md`) a model ho vidí v každém požadavku, takže
+  po `/compact` nebo `/plan resume` ví, co se udělalo a proč, bez ohledu na velikost kontextu.
 - *Zobrazení:* checklist seskupený podle fází po každé změně, `/todo`, a ve stavovém řádku
   `plan 3/9: <krok>`. Plán se ukládá po každé změně (`.json` je zdroj pravdy, `.md` pro čtení)
   a přežije `/compact` i restart.
@@ -185,7 +314,7 @@ se přidávají do system promptu (obdoba `CLAUDE.md`).
 ## Testy
 
 ```sh
-make test        # 357 unit kontrol (C) + 152 end-to-end testů proti mock serveru (offline)
+make test        # 612 unit kontrol (C) + 265 end-to-end testů proti mock serveru (offline)
 make test-live   # TLS na api.anthropic.com + reálný agent proti Ollamě (OLLAMA_URL, OLLAMA_MODEL)
 ```
 
@@ -200,7 +329,8 @@ commands.c    slash příkazy, /plan, spouštění skillů
 skills.c      načítání SKILL.md, nástroj skill
 taskplan.c    strukturované plány: fáze, kroky, kontrola, JSON/MD, checklist
 agent.c       historie zpráv, agentní smyčka, /goal, /compact, system prompt
-tools/        bash, read/write/edit, list_dir, grep, glob
+tools/        bash, read/write/edit, list_dir, grep, glob, web/GitHub
+repomap.c     mapa projektu (soubory + definice) bez ctags
 perm.c        povolování akcí
 llm.c         Messages API: stavba requestu, SSE stream → content bloky, retry
 sse.c         SSE parser            http.c  HTTP/1.1 klient, chunked, keep-alive

@@ -38,7 +38,11 @@ typedef struct {
     json_value *messages;     /* conversation (temporarily annotated) */
     int max_tokens;           /* 0 = profile default */
     int no_tools;             /* send tool_choice none */
+    int think;                /* LLM_THINK_*: 0 omit "thinking", 1 disabled, 2 enabled */
+    const char *tail_note;    /* volatile text block appended to the last user message
+                                 in this request only (after the cache breakpoint) */
 } llm_request;
+enum { LLM_THINK_DEFAULT = 0, LLM_THINK_OFF = 1, LLM_THINK_ON = 2 };
 
 /* ---- streaming state machine (exposed for unit tests) ---- */
 typedef struct {

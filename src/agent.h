@@ -21,11 +21,17 @@ typedef struct {
     int plan_mode;            /* read-only planning mode */
     char plan_path[1024];     /* plan file (.json) written in this planning round */
     char *plan_task;          /* the request given to /plan */
+    char plan_type[32];       /* chosen plan type ("" = the model chooses) */
     tplan_t *tp;              /* active structured plan (executing) */
     int since_update;         /* tool calls since the last plan update */
     int plan_done_shown;
     int ever_flags;           /* special tools used so far (kept for history) */
     int tool_flags;           /* flags of the current tools array */
+    char tool_groups[64];     /* tool groups of the current plan phase ("" = all) */
+    char groups_phase[96];    /* phase title the groups come from (for messages) */
+    int tool_err;             /* the last tool round had an error (think=auto) */
+    int think_step;           /* plan step the model last thought about (think=auto) */
+    int context_resets;       /* step_context resets done */
     json_value *pending;      /* image blocks attached to the next message */
     usage_t total;            /* session totals */
     double cost;              /* estimated USD */
@@ -38,6 +44,9 @@ void agent_free(agent_t *a);
 void agent_clear(agent_t *a);
 /* Build the system prompt (caller frees). */
 char *agent_system_prompt(agent_t *a);
+/* Volatile per-turn state (<plan_status>...) appended to the last user message
+   at send time, never stored in the history; NULL if none (caller frees). */
+char *agent_plan_status(agent_t *a);
 /* Send a user message and run tools until the model stops.
    Returns 0 ok, LLM_EINTR if interrupted, -1 on error. */
 int agent_user_turn(agent_t *a, const char *text);

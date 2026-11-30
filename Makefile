@@ -18,9 +18,9 @@ BUILD   = build
 BIN     ?= tinycode
 
 SRC = src/main.c src/agent.c src/commands.c src/llm.c src/http.c src/net.c \
-      src/sse.c src/skills.c src/images.c src/taskplan.c src/json.c src/buf.c src/compat.c src/config.c src/perm.c src/ui.c \
+      src/sse.c src/skills.c src/images.c src/taskplan.c src/repomap.c src/json.c src/buf.c src/compat.c src/config.c src/perm.c src/ui.c \
       src/tls_common.c src/tools/tools.c src/tools/tool_fs.c \
-      src/tools/tool_search.c src/tools/tool_bash.c
+      src/tools/tool_search.c src/tools/tool_bash.c src/tools/tool_web.c
 LIBSRC = $(filter-out src/main.c,$(SRC))
 
 INC = -Isrc -Ivendor/linenoise

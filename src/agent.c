@@ -5,6 +5,7 @@
 #include "images.h"
 #include "http.h"
 #include "tools/tools.h"
+#include "repomap.h"
 #include "ui.h"
 
 #include <stdio.h>
@@ -21,6 +22,7 @@ void agent_init(agent_t *a, config_t *cfg, int interactive, perm_readline_fn rl)
     a->messages = json_array();
     a->pending = json_array();
     skills_reload();
+    if (cfg->github_token[0]) web_set_github_token(cfg->github_token);
     a->tool_flags = -1;
     agent_update_tools(a);
     perm_init(&a->perm, strcmp(cfg->mode, "auto") == 0, interactive, rl);
@@ -48,15 +50,32 @@ void agent_clear(agent_t *a)
 void agent_update_tools(agent_t *a)
 {
     int flags = a->ever_flags;
+    char groups[64] = "";
     if (a->goal) flags |= TOOLS_GOAL;
     if (a->plan_mode) flags |= TOOLS_PLAN | TOOLS_READONLY;
     if (skills_count() > 0) flags |= TOOLS_SKILL;
     if (a->tp) flags |= TOOLS_TASKS;
+    if (a->tp && a->tp->review_pending) flags |= TOOLS_CHECKPOINT;
+    if (a->tp && a->tp->nreq > 0) flags |= TOOLS_REQS;
+    if (!a->cfg->web_tools) flags |= TOOLS_NOWEB;
     a->ever_flags |= flags & (TOOLS_GOAL | TOOLS_PLAN | TOOLS_SKILL | TOOLS_TASKS);
-    if (flags == a->tool_flags && a->tools) return;
+    a->groups_phase[0] = 0;
+    /* phase tools: only the tool groups of the current plan phase. Changing the
+       tools invalidates the prompt cache, but that happens only at phase changes. */
+    if (a->cfg->phase_tools && a->tp && !a->plan_mode && tplan_is_open(a->tp) &&
+        !a->tp->review_pending) {
+        step_t *cur = tplan_current(a->tp);
+        const phase_t *ph = tplan_step_phase(a->tp, cur);
+        if (ph && ph->tools[0]) {
+            tc_strlcpy(groups, ph->tools, sizeof groups);
+            tc_strlcpy(a->groups_phase, ph->title, sizeof a->groups_phase);
+        }
+    }
+    if (flags == a->tool_flags && a->tools && strcmp(groups, a->tool_groups) == 0) return;
     json_free(a->tools);
-    a->tools = tools_json(flags);
+    a->tools = tools_json_for(flags, groups);
     a->tool_flags = flags;
+    tc_strlcpy(a->tool_groups, groups, sizeof a->tool_groups);
 }
 
 void agent_set_plan_mode(agent_t *a, int on)
@@ -111,6 +130,8 @@ static void append_file_section(buf_t *b, const char *title, const char *path)
     free(data);
 }
 
+static char session_date[32];
+
 char *agent_system_prompt(agent_t *a)
 {
     buf_t b;
@@ -145,7 +166,9 @@ char *agent_system_prompt(agent_t *a)
         tc_strlcpy(un.sysname, "unknown", sizeof un.sysname);
         un.release[0] = un.machine[0] = 0;
     }
-    strftime(date, sizeof date, "%Y-%m-%d", localtime(&now));
+    if (!session_date[0]) /* fixed per session: the prompt must not change at midnight */
+        strftime(session_date, sizeof session_date, "%Y-%m-%d", localtime(&now));
+    tc_strlcpy(date, session_date, sizeof date);
     buf_printf(&b,
                "\nEnvironment:\n- Working directory: %s\n- Platform: %s %s %s\n"
                "- Date: %s\n- Model: %s (profile %s)\n",
@@ -156,6 +179,30 @@ char *agent_system_prompt(agent_t *a)
         append_file_section(&b, "user_instructions", gpath);
     }
     append_file_section(&b, "project_instructions", "TINYCODE.md");
+    if (a->cfg->repo_map) {
+        /* built once per session and working directory: the prompt must stay stable */
+        static char *map;
+        static char map_cwd[2048];
+        if (!map || strcmp(map_cwd, cwd) != 0) {
+            buf_t mb;
+            long budget = p->context_limit > 0 ? p->context_limit * 4 * 4 / 100 : 6000;
+            int n = 0;
+            if (budget > 8000) budget = 8000;
+            if (budget < 1500) budget = 1500;
+            buf_init(&mb);
+            /* not in $HOME or / itself: that is no project */
+            if (!(home && !strcmp(cwd, home)) && strcmp(cwd, "/") != 0)
+                n = repomap_build(".", "", (size_t)budget, 0, &mb);
+            free(map);
+            map = n > 0 ? buf_detach(&mb) : xstrdup("");
+            buf_free(&mb);
+            tc_strlcpy(map_cwd, cwd, sizeof map_cwd);
+        }
+        if (*map)
+            buf_printf(&b, "\n<repo_map>\nSource files of the project and their top-level "
+                           "definitions (as of session start; the repo_map tool gives line "
+                           "numbers):\n%s</repo_map>\n", map);
+    }
 
     if (skills_count() > 0) {
         int i;
@@ -166,18 +213,29 @@ char *agent_system_prompt(agent_t *a)
         buf_puts(&b, "</skills>\n");
     }
 
-    if (a->plan_mode) {
-        const char *src;
-        char *tmpl = tplan_template(&src);
+    if (a->plan_mode && !a->plan_type[0]) {
         buf_puts(&b,
             "\n<plan_mode>\nPLAN MODE is active. Do not modify files or run commands; only "
-            "read-only tools are available. Explore what you need, then create a structured "
-            "plan by calling the create_plan tool with a title, a short filename derived from "
-            "the task and an ordered list of steps. Every step has a phase key from the "
-            "template's phase list, a short title, a detail (how: files, commands) and "
-            "done_when (a concrete check). Steps are ordered by phase and every required "
-            "phase has at least one step. Plan template:\n<plan_template>\n");
-        buf_puts(&b, tmpl);
+            "read-only tools are available. First decide what kind of work the request is and "
+            "call choose_plan_type with the best fitting type:\n");
+        tplan_types_catalogue(&b);
+        buf_puts(&b, "Its template then appears here and you create the plan with "
+                     "create_plan.\n</plan_mode>\n");
+    } else if (a->plan_mode) {
+        const char *src;
+        char *tmpl = tplan_template_for(a->plan_type, &src);
+        buf_printf(&b,
+            "\n<plan_mode>\nPLAN MODE is active (plan type: %s). Do not modify files or run "
+            "commands; only read-only tools are available. Explore what you need, then create "
+            "a structured plan by calling create_plan with a title, a short filename derived "
+            "from the task, the requirements (id, text, testable acceptance criterion) if the "
+            "template uses them, the steps of the non-iterative phases (each with a phase key "
+            "from the template, a short title, a detail and done_when) and, if the template "
+            "has an iterative phase, the iterations (title, covers = requirement ids, detail, "
+            "test). If something essential is unclear, put it into 'questions' - the user "
+            "answers before planning continues. If the type does not fit after all, call "
+            "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type);
+        buf_puts(&b, tmpl ? tmpl : "");
         buf_puts(&b,
             "</plan_template>\nThe user approves the plan in tinycode's approval prompt. "
             "Never ask for approval in plain text and never assume approval yourself. If "
@@ -185,7 +243,14 @@ char *agent_system_prompt(agent_t *a)
             "immediately.\n</plan_mode>\n");
         free(tmpl);
     } else if (a->tp && tplan_is_open(a->tp)) {
-        tplan_render_prompt(a->tp, &b);
+        /* only the stable part here: the plan state changes every step and would
+           invalidate the prompt cache, so it is sent as <plan_status> instead */
+        buf_puts(&b, "\n<plan_execution>\nA structured plan is active. Its current state "
+                     "(steps, journal, current step or checkpoint) is in the <plan_status> "
+                     "block at the end of the latest user message; always follow the newest "
+                     "one.\n");
+        tplan_render_rules(&b);
+        buf_puts(&b, "</plan_execution>\n");
     }
 
     if (a->goal && a->goal_state == GOAL_ACTIVE) {
@@ -197,6 +262,17 @@ char *agent_system_prompt(agent_t *a)
             "goal_status tool with status \"done\" and a summary. If you are truly "
             "blocked and need the user, call goal_status with status \"blocked\".\n");
     }
+    return buf_detach(&b);
+}
+
+char *agent_plan_status(agent_t *a)
+{
+    buf_t b;
+    if (a->plan_mode || !a->tp || !tplan_is_open(a->tp)) return NULL;
+    buf_init(&b);
+    buf_puts(&b, "<plan_status>");
+    tplan_render_status(a->tp, &b);
+    buf_puts(&b, "</plan_status>");
     return buf_detach(&b);
 }
 
@@ -414,12 +490,62 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
         return tool_result(id, "Plan mode is not active. Use update_step/add_step/edit_step "
                                "to change the current plan.", 1);
     }
+    {   /* open questions go to the user before the plan is made */
+        const json_value *qs = json_get(input, "questions"), *q;
+        if (qs && qs->type == JSON_ARRAY && json_count(qs) > 0) {
+            buf_t ans;
+            int qi = 0;
+            buf_init(&ans);
+            if (!a->perm.interactive || !a->perm.readline) {
+                ui_tool_result("questions: no user available", 0);
+                return tool_result(id, "Nobody can answer questions in this non-interactive "
+                                       "session. Choose sensible defaults, state them in the "
+                                       "requirements, and call create_plan again without "
+                                       "questions.", 0);
+            }
+            ui_newline();
+            ui_info("[the model has questions before planning]");
+            buf_puts(&ans, "The user answered your questions:\n");
+            for (q = qs->u.kids.head; q; q = q->next) {
+                char prompt[700], *a1;
+                printf("  %sQ%d: %s%s\n", c_bold(), ++qi, json_str(q, "?"), c_reset());
+                fflush(stdout);
+                snprintf(prompt, sizeof prompt, "  > ");
+                a1 = a->perm.readline(prompt);
+                buf_printf(&ans, "Q%d: %s\nA: %s\n", qi, json_str(q, "?"),
+                           a1 && *a1 ? a1 : "(no answer - choose a sensible default)");
+                free(a1);
+            }
+            buf_puts(&ans, "Update the requirements accordingly and call create_plan again "
+                           "without questions.");
+            ui_tool_result("answered", 0);
+            {
+                json_value *r = tool_result(id, ans.p, 0);
+                buf_free(&ans);
+                return r;
+            }
+        }
+    }
+    if (!a->plan_type[0]) {
+        const char *t = json_get_str(input, "type", NULL);
+        const char *canon = t ? tplan_type_name(t) : NULL;
+        if (!canon) {
+            ui_tool_result("no plan type chosen", 1);
+            return tool_result(id, "Choose the plan type first: call choose_plan_type (feature, "
+                                   "bugfix, research, refactor ...).", 1);
+        }
+        tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);
+    }
     tp = tplan_new();
+    tc_strlcpy(tp->type, a->plan_type, sizeof tp->type);
     {
-        phase_t phases[TPLAN_MAX_PHASES];
-        char *tmpl = tplan_template(NULL);
+        phase_t phases[TPLAN_MAX_PHASES], stages[TPLAN_MAX_STAGES];
+        char *tmpl = tplan_template_for(a->plan_type, NULL);
+        if (!tmpl) tmpl = xstrdup("");
         int np = tplan_parse_phases(tmpl, phases, TPLAN_MAX_PHASES);
+        int ns = tplan_parse_stages(tmpl, stages, TPLAN_MAX_STAGES);
         free(tmpl);
+        tplan_set_stages(tp, stages, ns);
         rc_plan = tplan_from_input(tp, input, phases, np, err, sizeof err);
     }
     if (rc_plan != 0) {
@@ -517,6 +643,13 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
 static void next_step_hint(tplan_t *tp, buf_t *out)
 {
     step_t *cur = tplan_current(tp);
+    if (tp->review_pending) {
+        buf_printf(out, " CHECKPOINT: phase \"%s\" is finished. Review the remaining steps "
+                        "against your findings now - add_step / edit_step / update_step "
+                        "skipped / revise_plan as needed - then call confirm_plan with a "
+                        "summary. Do not start the next step before that.", tp->review_phase);
+        return;
+    }
     if (!cur) {
         buf_puts(out, " All steps are done or skipped - give the user a short final summary.");
         return;
@@ -530,6 +663,59 @@ static void next_step_hint(tplan_t *tp, buf_t *out)
                    cur->done_when, cur->id);
 }
 
+static json_value *run_confirm_plan(agent_t *a, const char *id, const json_value *in)
+{
+    buf_t diff, msg;
+    int changes;
+    const char *summary = json_get_str(in, "summary", "");
+    json_value *res;
+    if (!a->tp->review_pending) {
+        ui_tool_result("no checkpoint pending", 1);
+        return tool_result(id, "No checkpoint is pending; continue with the current step.", 1);
+    }
+    buf_init(&diff);
+    changes = tplan_diff(a->tp, &diff);
+    buf_init(&msg);
+    if (changes) {
+        ui_info("[plan changes after %s]", a->tp->review_phase);
+        fputs(diff.p, a->perm.interactive ? stdout : stderr);
+        if (*summary) ui_info("  reason: %s", summary);
+    }
+    if (changes && a->perm.interactive && a->perm.readline) {
+        char *ans;
+        for (;;) {
+            ans = a->perm.readline("  Accept the plan changes? [y]es/[a]no / [n]o + feedback: ");
+            if (!ans || strchr("yYaAjJnN", ans[0]) || !strncmp(ans, "ok", 2)) break;
+            free(ans);
+        }
+        if (!(ans && ans[0] && (strchr("yYaAjJ", ans[0]) || !strncmp(ans, "ok", 2)))) {
+            char *fb;
+            free(ans);
+            fb = a->perm.readline("  Feedback: ");
+            buf_printf(&msg, "The user did not accept the plan changes. Feedback: %s\nAdjust "
+                             "the remaining steps and call confirm_plan again.",
+                       fb && *fb ? fb : "(none)");
+            free(fb);
+            ui_tool_result("changes not accepted", 0);
+            res = tool_result(id, msg.p, 0);
+            buf_free(&msg);
+            buf_free(&diff);
+            return res;
+        }
+        free(ans);
+    }
+    tplan_confirm(a->tp);
+    agent_plan_changed(a);
+    agent_plan_show(a, 0);
+    buf_printf(&msg, "Checkpoint confirmed (%d change%s).", changes, changes == 1 ? "" : "s");
+    next_step_hint(a->tp, &msg);
+    ui_tool_result(changes ? "plan changes accepted" : "plan unchanged - continuing", 0);
+    res = tool_result(id, msg.p, 0);
+    buf_free(&msg);
+    buf_free(&diff);
+    return res;
+}
+
 static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
                                  const json_value *in)
 {
@@ -541,9 +727,37 @@ static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
         ui_tool_result("no active plan", 1);
         return tool_result(id, "There is no active plan.", 1);
     }
+    if (!strcmp(name, "confirm_plan")) return run_confirm_plan(a, id, in);
+    if (!strcmp(name, "verify_requirement")) {
+        char m[300];
+        if (tplan_verify_req(a->tp, json_get_str(in, "id", ""), json_get_str(in, "status", ""),
+                             json_get_str(in, "evidence", ""), err, sizeof err) != 0) {
+            ui_tool_result(err, 1);
+            return tool_result(id, err, 1);
+        }
+        tplan_save(a->tp);
+        snprintf(m, sizeof m, "Requirement %s: %s. %d/%d requirements verified or deferred.",
+                 json_get_str(in, "id", ""), json_get_str(in, "status", ""),
+                 tplan_reqs_verified(a->tp), a->tp->nreq);
+        ui_tool_result(m, 0);
+        return tool_result(id, m, 0);
+    }
+    if (!strcmp(name, "plan_note")) {
+        const char *text = json_get_str(in, "text", "");
+        if (!*text) {
+            ui_tool_result("empty note", 1);
+            return tool_result(id, "Error: 'text' is empty.", 1);
+        }
+        tplan_note(a->tp, text);
+        tplan_save(a->tp);
+        ui_tool_result("noted", 0);
+        return tool_result(id, "Noted in the plan journal.", 0);
+    }
     if (!strcmp(name, "update_step"))
         rc = tplan_update(a->tp, sid, json_get_str(in, "status", ""), json_get_str(in, "note", ""),
                           err, sizeof err);
+    else if (!strcmp(name, "revise_plan"))
+        rc = tplan_revise(a->tp, in, err, sizeof err);
     else if (!strcmp(name, "add_step"))
         rc = tplan_add(a->tp, (int)json_get_num(in, "after", 0), json_get_str(in, "title", ""),
                        json_get_str(in, "detail", ""), json_get_str(in, "done_when", ""), err,
@@ -561,6 +775,7 @@ static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
     buf_init(&msg);
     if (!strcmp(name, "add_step")) buf_printf(&msg, "Added step %d.", rc);
     else if (!strcmp(name, "edit_step")) buf_printf(&msg, "Step %d updated.", sid);
+    else if (!strcmp(name, "revise_plan")) buf_puts(&msg, "Remaining steps replaced.");
     else buf_printf(&msg, "Step %d is now %s.", sid, json_get_str(in, "status", ""));
     if (tplan_blocked(a->tp))
         buf_puts(&msg, " The plan is blocked: explain to the user what you need and stop.");
@@ -569,6 +784,45 @@ static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
     res = tool_result(id, msg.p, 0);
     buf_free(&msg);
     return res;
+}
+
+/* Automatic journal entry for the active plan step. */
+static void journal_tool(agent_t *a, const char *name, const json_value *in, int rc,
+                         const char *out)
+{
+    char line[300];
+    const char *path = json_get_str(in, "path", "");
+    line[0] = 0;
+    if (!strcmp(name, "write_file") && rc == 0)
+        snprintf(line, sizeof line, "%s %s", json_get_bool(in, "append", 0) ? "appended" : "wrote",
+                 path);
+    else if (!strcmp(name, "edit_file") && rc == 0)
+        snprintf(line, sizeof line, "edited %s", path);
+    else if (!strcmp(name, "read_file") && rc == 0)
+        snprintf(line, sizeof line, "read %s", path);
+    else if (!strcmp(name, "download") && rc == 0)
+        snprintf(line, sizeof line, "downloaded %s <- %.150s", path, json_get_str(in, "url", ""));
+    else if (!strcmp(name, "web_fetch") && rc == 0)
+        snprintf(line, sizeof line, "fetched %.200s", json_get_str(in, "url", ""));
+    else if (!strncmp(name, "github_", 7) && rc == 0)
+        snprintf(line, sizeof line, "%s %.120s%s%.80s", name,
+                 json_get_str(in, "query", json_get_str(in, "repo", "")),
+                 json_get_str(in, "path", NULL) ? "/" : "", json_get_str(in, "path", ""));
+    else if (!strcmp(name, "bash")) {
+        const char *cmd = json_get_str(in, "command", ""), *ex = strstr(out, "[exit code ");
+        char c[90];
+        size_t n = 0;
+        while (cmd[n] && cmd[n] != '\n' && n < sizeof c - 4) { c[n] = cmd[n]; n++; }
+        c[n] = 0;
+        if (cmd[n]) strcat(c, "...");
+        if (ex) snprintf(line, sizeof line, "ran `%s` -> exit %d", c, atoi(ex + 11));
+        else if (strstr(out, "timed out")) snprintf(line, sizeof line, "ran `%s` -> timed out", c);
+        else snprintf(line, sizeof line, "ran `%s` -> failed", c);
+    }
+    if (line[0]) {
+        tplan_log(a->tp, line);
+        tplan_save(a->tp);
+    }
 }
 
 static json_value *run_tool(agent_t *a, const json_value *use)
@@ -613,8 +867,34 @@ static json_value *run_tool(agent_t *a, const json_value *use)
                            0);
     }
 
+    if (strcmp(name, "choose_plan_type") == 0) {
+        const char *t = json_get_str(input, "type", ""), *canon = tplan_type_name(t);
+        char m[300];
+        if (!a->plan_mode) {
+            ui_tool_result("not in plan mode", 1);
+            return tool_result(id, "Plan mode is not active.", 1);
+        }
+        if (!canon) {
+            buf_t cat;
+            json_value *r;
+            buf_init(&cat);
+            buf_printf(&cat, "Unknown plan type \"%s\". Available:\n", t);
+            tplan_types_catalogue(&cat);
+            ui_tool_result("unknown type", 1);
+            r = tool_result(id, cat.p, 1);
+            buf_free(&cat);
+            return r;
+        }
+        tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);
+        snprintf(m, sizeof m, "Plan type: %s. Its template is now in your instructions - follow "
+                              "it and call create_plan.", canon);
+        ui_tool_result(m, 0);
+        return tool_result(id, m, 0);
+    }
     if (strcmp(name, PLAN_TOOL_NAME) == 0) return run_create_plan(a, id, input);
-    if (!strcmp(name, "update_step") || !strcmp(name, "add_step") || !strcmp(name, "edit_step"))
+    if (!strcmp(name, "update_step") || !strcmp(name, "add_step") || !strcmp(name, "edit_step") ||
+        !strcmp(name, "revise_plan") || !strcmp(name, "confirm_plan") ||
+        !strcmp(name, "plan_note") || !strcmp(name, "verify_requirement"))
         return run_step_tool(a, name, id, input);
     a->since_update++;
 
@@ -628,6 +908,14 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     if (!input || input->type != JSON_OBJECT) {
         ui_tool_result("invalid input", 1);
         return tool_result(id, "Error: tool input must be a JSON object.", 1);
+    }
+    if (!tool_in_groups(name, a->tool_groups)) {
+        char m[400];
+        snprintf(m, sizeof m, "Tool '%s' is not available in the current plan phase (%s); "
+                 "available tool groups: %s. Use those, or finish this step with update_step "
+                 "- the next phase may offer it.", name, a->groups_phase, a->tool_groups);
+        ui_tool_result(m, 1);
+        return tool_result(id, m, 1);
     }
     if (a->plan_mode && !t->readonly) {
         const char *m = "Not allowed in plan mode: only read-only tools may be used. "
@@ -667,6 +955,7 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     }
     buf_init(&out);
     rc = t->run(input, &out);
+    if (a->tp && !a->plan_mode) journal_tool(a, name, input, rc, buf_str(&out));
     tool_truncate(&out, 100000);
     {
         size_t clean_len;
@@ -684,6 +973,90 @@ static json_value *run_tool(agent_t *a, const json_value *use)
 static int over_threshold(agent_t *a);
 static void detect_context(agent_t *a, int loaded_retry);
 
+/* think = auto: think where it pays off (start of a turn, a new plan step, planning,
+   analysis/design/review/verification, after a tool error); routine tool rounds run
+   without thinking. Not for Anthropic (thinking there needs signed blocks kept). */
+static int think_mode(agent_t *a, int turn, int stuck)
+{
+    profile_t *p = config_active(a->cfg);
+    if (!p->think[0] || !strcmp(p->think, "model") || strstr(p->base_url, "anthropic.com"))
+        return LLM_THINK_DEFAULT;
+    if (!strcmp(p->think, "on")) return LLM_THINK_ON;
+    if (!strcmp(p->think, "off")) return LLM_THINK_OFF;
+    {
+        step_t *cur = a->tp && tplan_is_open(a->tp) ? tplan_current(a->tp) : NULL;
+        const phase_t *ph = cur ? tplan_step_phase(a->tp, cur) : NULL;
+        int new_step = cur && cur->id != a->think_step;
+        if (cur) a->think_step = cur->id;
+        if (stuck) return LLM_THINK_OFF; /* looping or cut off: act, do not deliberate */
+        if (turn == 0 || a->plan_mode || a->tool_err || new_step) return LLM_THINK_ON;
+        if (a->tp && a->tp->review_pending) return LLM_THINK_ON;
+        if (ph && (ph->doc[0] || ph->readcode || ph->review || ph->verify))
+            return LLM_THINK_ON;
+    }
+    return LLM_THINK_OFF;
+}
+
+/* Output limit for command results: ~15% of the context (bytes ~ 4 x tokens). */
+static void set_output_limit(agent_t *a)
+{
+    profile_t *p = config_active(a->cfg);
+    long lim = p->context_limit > 0 ? p->context_limit * 4 * 15 / 100 : 30000;
+    if (lim > 30000) lim = 30000;
+    if (lim < 6000) lim = 6000;
+    tool_set_output_limit((size_t)lim);
+}
+
+/* step_context: after a plan step is finished, replace the conversation by a short
+   restart message; the plan status (steps, journal, notes, current step) is appended
+   to it at send time. fresh = always, auto = when the context is large or small-sized
+   models, keep = never. Returns 1 if reset. */
+static int maybe_step_reset(agent_t *a, const json_value *last_assistant, int finished_step)
+{
+    profile_t *p = config_active(a->cfg);
+    const char *mode = a->cfg->step_context;
+    const json_value *blk;
+    buf_t m, said;
+    int fresh;
+    if (!a->tp || a->plan_mode || !tplan_is_open(a->tp) || tplan_blocked(a->tp)) return 0;
+    if (a->tp->review_pending) return 0; /* the checkpoint needs the analysis in context */
+    if (!strcmp(mode, "keep")) return 0;
+    fresh = !strcmp(mode, "fresh");
+    if (!fresh) {
+        if (p->context_limit <= 0 || a->last_context < 6000) return 0;
+        if (!(p->context_limit <= 40000 ||
+              a->last_context * 100 >= (long long)p->context_limit * 40))
+            return 0;
+    }
+    buf_init(&said);
+    if (last_assistant && json_get(last_assistant, "content")) {
+        for (blk = json_get(last_assistant, "content")->u.kids.head; blk; blk = blk->next)
+            if (!strcmp(json_get_str(blk, "type", ""), "text"))
+                buf_puts(&said, json_get_str(blk, "text", ""));
+    }
+    tool_truncate(&said, 1500);
+    buf_init(&m);
+    buf_printf(&m,
+        "[tinycode: plan step %d is finished. The conversation was cleared to keep the "
+        "context small; nothing is lost: the <plan_status> block below has all steps, the "
+        "journal (files changed, commands run, your notes) and the current step.]\n\n"
+        "Original task:\n%s\n\nPlan: %s\n",
+        finished_step, a->tp->task ? a->tp->task : "", a->tp->path_md);
+    if (said.len) buf_printf(&m, "\nYour last message before the reset:\n%s\n", said.p);
+    buf_puts(&m, "\nFiles you read earlier are no longer in the context: re-read what you "
+                 "need before editing. Continue with the current step now.");
+    ui_info("[step %d done - context cleared (%lld tokens), continuing from the plan "
+            "journal; step_context=%s]", finished_step, a->last_context, mode);
+    json_free(a->messages);
+    a->messages = json_array();
+    append_user_text(a, m.p);
+    a->last_context = 0;
+    a->context_resets++;
+    buf_free(&m);
+    buf_free(&said);
+    return 1;
+}
+
 static int run_loop(agent_t *a)
 {
     int turn, loops = 0, cutoffs = 0;
@@ -692,16 +1065,23 @@ static int run_loop(agent_t *a)
         llm_request req;
         llm_result res;
         json_value *msg, *blk, *results;
-        char *system;
+        char *system, *status;
         int rc, ntools = 0, interrupted = 0, hit_limit;
 
+        int done_before, step_before;
+        agent_update_tools(a); /* plan phase may have changed the tool groups */
+        set_output_limit(a);
         system = agent_system_prompt(a);
+        status = agent_plan_status(a);
         memset(&req, 0, sizeof req);
         req.system = system;
         req.tools = a->tools;
         req.messages = a->messages;
+        req.tail_note = status;
+        req.think = think_mode(a, turn, loops > 0 || cutoffs > 0);
         rc = llm_send(p, &req, &CALLBACKS, a, &res, a->cfg->timeout_ms);
         free(system);
+        free(status);
         ui_end_response();
         a->turns++;
         if (rc == LLM_EINTR) {
@@ -756,6 +1136,9 @@ static int run_loop(agent_t *a)
                     p->max_tokens ? p->max_tokens : 8192);
 
         results = json_array();
+        done_before = a->tp ? tplan_done_count(a->tp) : 0;
+        step_before = a->tp && tplan_current(a->tp) ? tplan_current(a->tp)->id : 0;
+        a->tool_err = 0;
         for (blk = json_get(msg, "content")->u.kids.head; blk; blk = blk->next) {
             if (strcmp(json_get_str(blk, "type", ""), "tool_use") != 0) continue;
             ntools++;
@@ -777,6 +1160,7 @@ static int run_loop(agent_t *a)
                 continue;
             }
             json_push(results, run_tool(a, blk));
+            if (json_get_bool(json_last(results), "is_error", 0)) a->tool_err = 1;
             if (tc_interrupted) interrupted = 1;
         }
         if (ntools == 0) {
@@ -816,6 +1200,9 @@ static int run_loop(agent_t *a)
             ui_info("[interrupted]");
             return LLM_EINTR;
         }
+        if (a->tp && tplan_done_count(a->tp) > done_before &&
+            maybe_step_reset(a, msg, step_before))
+            continue;
         if (over_threshold(a)) {
             ui_info("[context %lld / %ld tokens reached %d%% - compacting before continuing]",
                     a->last_context, p->context_limit, a->cfg->compact_at);
@@ -965,12 +1352,14 @@ void agent_print_context(agent_t *a, int detailed)
     }
     {
         char *sys = agent_system_prompt(a), *tools = json_to_string(a->tools);
+        char *status = agent_plan_status(a);
         char *hist = json_to_string(a->messages);
         char t1[32], t2[32], t3[32];
         int images = 0;
         const char *q = hist;
         while ((q = strstr(q, "\"type\":\"image\"")) != NULL) { images++; q++; }
-        fmt_tokens(t1, sizeof t1, (long long)strlen(sys) / 4);
+        fmt_tokens(t1, sizeof t1,
+                   (long long)(strlen(sys) + (status ? strlen(status) : 0)) / 4);
         fmt_tokens(t2, sizeof t2, (long long)strlen(tools) / 4);
         fmt_tokens(t3, sizeof t3, (long long)strlen(hist) / 4);
         printf("model:        %s (profile %s)\n", p->model, p->name);
@@ -982,6 +1371,7 @@ void agent_print_context(agent_t *a, int detailed)
         if (images) printf(", %d image%s", images, images > 1 ? "s" : "");
         printf(")\n");
         free(sys);
+        free(status);
         free(tools);
         free(hist);
     }
@@ -1114,7 +1504,7 @@ int agent_compact(agent_t *a, const char *instructions)
 {
     llm_request req;
     llm_result res;
-    char *system;
+    char *system, *status;
     buf_t prompt, summary;
     json_value *blk, *msgs;
     int rc;
@@ -1145,16 +1535,19 @@ int agent_compact(agent_t *a, const char *instructions)
     buf_free(&prompt);
 
     system = agent_system_prompt(a);
+    status = agent_plan_status(a); /* the summary should know the plan state too */
     memset(&req, 0, sizeof req);
     req.system = system;
     req.tools = a->tools;
     req.messages = msgs;
+    req.tail_note = status;
     ui_info("[compacting conversation...]");
     {
         llm_cb quiet = {NULL, NULL, NULL, cb_notice};
         rc = llm_send(p, &req, &quiet, a, &res, a->cfg->timeout_ms);
     }
     free(system);
+    free(status);
     json_free(msgs);
     if (rc != 0) {
         ui_error("compaction failed: %s", res.error);
