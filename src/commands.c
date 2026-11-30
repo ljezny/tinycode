@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static const char *INIT_PROMPT =
     "Analyze this codebase and create a TINYCODE.md file in the current directory. "
@@ -40,6 +41,7 @@ static void print_help(void)
     printf("  /models                  list models available on the active profile\n");
     printf("  /mode [ask|auto]         permission mode for write/edit/bash\n");
     printf("  /context                 context window size and usage\n");
+    printf("  /trust [on|off|always|forget]  free hand inside this folder (workspace)\n");
     printf("  /cost                    token usage and estimated cost\n");
     printf("  /init                    create TINYCODE.md with project notes\n");
     printf("  /exit                    quit\n");
@@ -502,6 +504,28 @@ int command_run(agent_t *a, const char *line)
     } else if (!strcmp(cmd, "context")) {
         agent_detect_context(a);
         agent_print_context(a, 1);
+    } else if (!strcmp(cmd, "trust")) {
+        char cwd[2048];
+        if (!getcwd(cwd, sizeof cwd)) tc_strlcpy(cwd, ".", sizeof cwd);
+        if (!strcmp(arg, "off")) {
+            perm_set_workspace(&a->perm, NULL, 0);
+        } else if (!strcmp(arg, "forget")) {
+            perm_trust_dir(cwd, 0);
+            perm_set_workspace(&a->perm, NULL, 0);
+            printf("removed %s from ~/.tinycode/trusted\n", cwd);
+        } else if (!strcmp(arg, "always")) {
+            perm_trust_dir(cwd, 1);
+            perm_set_workspace(&a->perm, cwd, 1);
+        } else if (!strcmp(arg, "on") || !*arg) {
+            if (*arg || !a->perm.trusted) perm_set_workspace(&a->perm, cwd, 1);
+        }
+        if (a->perm.trusted)
+            printf("workspace: free hand inside %s; outside it tinycode asks%s\n", a->perm.root,
+                   perm_is_trusted_dir(cwd) ? " (remembered: /trust forget)" :
+                   " (this session; /trust always to remember)");
+        else
+            printf("workspace mode off: every change needs approval (mode %s)\n",
+                   a->perm.auto_mode ? "auto" : "ask");
     } else if (!strcmp(cmd, "cost")) {
         profile_t *p = config_active(a->cfg);
         printf("requests: %d\n", a->turns);
@@ -510,6 +534,13 @@ int command_run(agent_t *a, const char *line)
         printf("last context: %lld tokens (limit %ld, %s)\n", a->last_context, p->context_limit,
                p->context_source);
         printf("estimated cost: $%.4f\n", a->cost);
+        if (a->st_reqs)
+            printf("speed: prefill average %.1fs (max %.1fs), generation %.0f tok/s, "
+                   "full prefills %d of %lld, server cache lost %d\n",
+                   (double)a->st_prefill_ms / 1000.0 / (double)a->st_reqs,
+                   (double)a->st_max_prefill_ms / 1000.0,
+                   a->st_gen_ms > 0 ? (double)a->st_out * 1000.0 / (double)a->st_gen_ms : 0.0,
+                   a->st_full, a->st_reqs, a->st_lost);
     } else if (!strcmp(cmd, "init")) {
         return agent_user_turn(a, INIT_PROMPT) == 0 ? CMD_OK : CMD_ERROR;
     } else if (skills_find(cmd)) {

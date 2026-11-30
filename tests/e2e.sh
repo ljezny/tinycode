@@ -710,7 +710,7 @@ check "checkpoint: reason shown" has "$T/out" 'p.c needs a refactor first'
 check "checkpoint: confirmed" has "$T/log/req_5.json" 'Checkpoint confirmed (1 change)'
 check "checkpoint: plan completes" has "$T/out" 'plan complete'
 check "checkpoint: confirm_plan offered at the checkpoint" has "$T/log/req_2.json" '"name":"confirm_plan"'
-check "checkpoint: confirm_plan hidden before it" hasnt "$T/log/req_1.json" '"name":"confirm_plan"'
+check "checkpoint: tool list stable before it" has "$T/log/req_1.json" '"name":"confirm_plan"'
 
 # 36. plan journal: actions logged automatically, notes kept, visible after /compact
 setup journal
@@ -875,7 +875,9 @@ mock.think = auto
 step_context = fresh"
 run_tc -p "/plan resume s"
 stop_mock
-check "smallm: phase tools: no write_file in environment" hasnt "$T/log/req_1.json" '"name":"write_file"'
+toolsof() { sed -n 's/.*"tools":\(.*\),"messages":.*/\1/p' "$T/log/req_$1.json"; }
+check "smallm: tool list stable across phases" [ "$(toolsof 1)" = "$(toolsof 4)" ]
+check "smallm: phase tools: write_file still listed" has "$T/log/req_1.json" '"name":"write_file"'
 check "smallm: phase tools: bash offered" has "$T/log/req_1.json" '"name":"bash"'
 check "smallm: phase tools: plan tools kept" has "$T/log/req_1.json" '"name":"update_step"'
 check "smallm: think on at turn start" has "$T/log/req_1.json" '"thinking":{"type":"enabled"'
@@ -891,6 +893,176 @@ check "smallm: plan completes" has "$T/err" 'plan complete'
 check "smallm: reset notice" has "$T/err" 'context cleared'
 check "smallm: repo map in system prompt" has "$T/log/req_1.json" 'src/main.c: helper'
 check "smallm: repo map stable" [ "$(sed -n 's/.*"system":\(.*\),"tools":.*/\1/p' "$T/log/req_1.json")" = "$(sed -n 's/.*"system":\(.*\),"tools":.*/\1/p' "$T/log/req_2.json")" ]
+
+# 44. max_turns counts only rounds without progress; identical calls are flagged
+setup progress
+for i in 1 2 3 4 5; do resp_tool "$S/resp_$i" w$i write_file "{\"path\":\"f$i.txt\",\"content\":\"$i\"}"; done
+resp_text "$S/resp_6" "all written"
+start_mock "mode = auto
+max_turns = 3"
+run_tc -p "write five files"
+stop_mock
+check "progress: not stopped while making progress" has "$T/out" 'all written'
+check "progress: all files" [ -f "$T/work/f5.txt" ]
+check "progress: no stop notice" hasnt "$T/err" 'tool rounds'
+
+setup idle
+printf 'x\n' > "$T/work/r.txt"
+for i in 1 2 3 4 5; do resp_tool "$S/resp_$i" r$i grep "{\"pattern\":\"p$i\"}"; done
+resp_text "$S/resp_6" "never reached"
+start_mock "mode = auto
+max_turns = 3"
+run_tc -p "look around"
+stop_mock
+check "idle: stopped without progress" has "$T/err" 'no progress in 3 tool rounds'
+check "idle: stopped after 3 requests" [ ! -f "$T/log/req_4.json" ]
+
+setup repeat
+printf 'x\n' > "$T/work/r.txt"
+for i in 1 2 3; do resp_tool "$S/resp_$i" r$i read_file '{"path":"r.txt"}'; done
+resp_text "$S/resp_4" "ok"
+start_mock "mode = auto"
+run_tc -p "read it"
+stop_mock
+check "repeat: reminder after 3 identical calls" has "$T/log/req_4.json" 'identical input 3 times'
+check "repeat: none before" hasnt "$T/log/req_3.json" 'identical input'
+
+# 45. web_search: DuckDuckGo html results, ads skipped, captcha -> lite fallback
+setup wsearch
+cat > "$S/resp_1" <<'EOF2'
+200
+Content-Type: text/html
+
+<div class="result result--ad"><h2 class="result__title"><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_provider=x&amp;u=1">Buy stuff</a></h2></div>
+<div class="result results_links"><h2 class="result__title">
+<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.sqlite.org%2Fwal.html&amp;rut=abc">Write-Ahead Logging &amp; SQLite</a></h2>
+<a class="result__snippet" href="//duckduckgo.com/l/?uddg=x"><b>WAL</b> mode   is
+ faster</a></div>
+<div class="result results_links"><h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1&amp;rut=d">Second</a></h2></div>
+EOF2
+start_mock
+(cd "$T/work" && TINYCODE_DDG_HTML="http://127.0.0.1:$PORT/html/" "$TC" --run-tool web_search '{"query":"sqlite wal mode"}' > "$T/o" 2>&1)
+stop_mock
+check "wsearch: query posted" has "$T/log/req_1.json" 'q=sqlite'
+check "wsearch: ad skipped" hasnt "$T/o" 'Buy stuff'
+check "wsearch: first result" has "$T/o" '1. Write-Ahead Logging & SQLite'
+check "wsearch: url unwrapped" has "$T/o" 'https://www.sqlite.org/wal.html'
+check "wsearch: snippet cleaned" has "$T/o" 'WAL mode is faster'
+check "wsearch: query string decoded" has "$T/o" 'https://example.org/a?b=1'
+check "wsearch: count line" has "$T/o" '2 results from DuckDuckGo'
+
+setup wslite
+printf '202\nContent-Type: text/html\n\n<div class="anomaly-modal">captcha</div>' > "$S/resp_1"
+cat > "$S/resp_2" <<'EOF2'
+200
+Content-Type: text/html
+
+<tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Flite.example%2F&amp;rut=1" class='result-link'>Lite result</a></td></tr>
+<tr><td class='result-snippet'>
+   lite <b>snippet</b>
+</td></tr>
+EOF2
+start_mock
+(cd "$T/work" && TINYCODE_DDG_HTML="http://127.0.0.1:$PORT/html/" TINYCODE_DDG_LITE="http://127.0.0.1:$PORT/lite/" "$TC" --run-tool web_search '{"query":"x"}' > "$T/o" 2>&1)
+stop_mock
+check "wslite: fell back to lite" has "$T/o" '1. Lite result'
+check "wslite: lite url" has "$T/o" 'https://lite.example/'
+check "wslite: lite snippet" has "$T/o" 'lite snippet'
+
+setup wsblock
+printf '202\nContent-Type: text/html\n\n<div class="anomaly-modal">captcha</div>' > "$S/resp_1"
+printf '202\nContent-Type: text/html\n\n<div class="anomaly-modal">captcha</div>' > "$S/resp_2"
+start_mock
+(cd "$T/work" && TINYCODE_DDG_HTML="http://127.0.0.1:$PORT/html/" TINYCODE_DDG_LITE="http://127.0.0.1:$PORT/lite/" "$TC" --run-tool web_search '{"query":"x"}' > "$T/o" 2>&1)
+stop_mock
+check "wsblock: rate limit explained" has "$T/o" 'rate limiting automated searches'
+
+# 46. phase_tools = hide lists only the phase's tool groups
+setup ptoolshide
+mkdir -p "$T/work/plans"
+printf '{"title":"S","task":"t","type":"feature","phases":[{"key":"environment","title":"Environment check","desc":"x","tools":"read,bash"}],"steps":[{"id":1,"phase":"environment","title":"Check","done_when":"ok","status":"pending"}]}' > "$T/work/plans/s.json"
+resp_tool "$S/resp_1" u1 update_step '{"id":1,"status":"done","note":"ok"}'
+resp_text "$S/resp_2" "done"
+start_mock "mode = auto
+phase_tools = hide"
+run_tc -p "/plan resume s"
+stop_mock
+check "ptoolshide: write_file hidden" hasnt "$T/log/req_1.json" '"name":"write_file"'
+check "ptoolshide: bash listed" has "$T/log/req_1.json" '"name":"bash"'
+check "ptoolshide: confirm_plan hidden" hasnt "$T/log/req_1.json" '"name":"confirm_plan"'
+
+# 47. speed / prompt-cache statistics in /context and /cost
+setup speed
+resp_tool "$S/resp_1" b1 bash '{"command":"echo hi"}'
+resp_text "$S/resp_2" "ok"
+start_mock "mode = auto"
+run_tc_stdin 'run echo\n/context\n/cost\n/exit\n'
+stop_mock
+check "speed: prefill in /context" has "$T/out" 'prefill:      last [0-9.]*s, average'
+check "speed: generation rate" has "$T/out" 'generation:   last'
+check "speed: cache prefix of last request" has "$T/out" 'prompt cache: last request same prefix [0-9.]*% - only new messages appended (from messages\[1\])'
+check "speed: full prefill counter" has "$T/out" 'full prefills (system prompt or tools changed): 0 of 2'
+check "speed: /cost line" has "$T/out" 'speed: prefill average'
+
+# 48. server cache lost: unchanged prompt but a prefill as slow as the full one
+setup cachelost
+bigstart() { ev message_start '{"type":"message_start","message":{"id":"m","usage":{"input_tokens":20000,"output_tokens":5}}}'; }
+{ sse_head "X-Mock-Delay: 2500"; echo; bigstart; tool_block 0 b1 bash '{"command":"echo hi"}'; msg_end tool_use; } > "$S/resp_1"
+{ sse_head "X-Mock-Delay: 2500"; echo; bigstart; text_block 0 "done"; msg_end end_turn; } > "$S/resp_2"
+start_mock "mode = auto"
+run_tc_stdin 'run echo\n/context\n/exit\n'
+stop_mock
+check "cachelost: counted" has "$T/out" 'server cache lost (prompt unchanged, yet recomputed): 1'
+check "cachelost: prefill speed measured" has "$T/out" 'prefill speed up to [0-9]* tok/s'
+
+# 49. web_fetch converts a PDF to text
+setup webpdf
+python3 - "$S/resp_1" <<'EOF2'
+import sys
+content=b"BT /F1 12 Tf 72 720 Td (Hello PDF world) Tj ET"
+objs=[b"<< /Type /Catalog /Pages 2 0 R >>",b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+ b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+ b"<< /Length %d >>\nstream\n"%len(content)+content+b"\nendstream",
+ b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+pdf=b"%PDF-1.4\n"
+for i,o in enumerate(objs): pdf+=b"%d 0 obj\n"%(i+1)+o+b"\nendobj\n"
+pdf+=b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+open(sys.argv[1],"wb").write(b"200\nContent-Type: application/pdf\n\n"+pdf)
+EOF2
+start_mock
+(cd "$T/work" && "$TC" --run-tool web_fetch "{\"url\":\"http://127.0.0.1:$PORT/doc.pdf\"}" > "$T/o" 2>&1)
+stop_mock
+check "webpdf: recognized" has "$T/o" 'PDF, 1 pages'
+check "webpdf: text extracted" has "$T/o" 'Hello PDF world'
+
+# 50. workspace (trusted folder): free hand inside, outside still needs approval
+setup wspace
+mkdir -p "$T/home/.tinycode"
+(cd "$T/work" && pwd -P) > "$T/home/.tinycode/trusted"
+resp_tool "$S/resp_1" w1 write_file '{"path":"src/in.txt","content":"x"}'
+resp_tool "$S/resp_2" w2 write_file "{\"path\":\"$T/outside.txt\",\"content\":\"x\"}"
+resp_tool "$S/resp_3" b1 bash '{"command":"echo tmp=$TMPDIR; echo hi > /tmp/tc_e2e_never"}'
+resp_tool "$S/resp_4" b2 bash '{"command":"echo tmp=$TMPDIR"}'
+resp_text "$S/resp_5" "done"
+start_mock
+run_tc -p "work"
+stop_mock
+check "wspace: write inside allowed" [ -f "$T/work/src/in.txt" ]
+check "wspace: write outside denied" [ ! -f "$T/outside.txt" ]
+check "wspace: outside reason" has "$T/log/req_3.json" 'outside the workspace'
+check "wspace: risky bash denied" has "$T/log/req_4.json" 'touches /tmp/tc_e2e_never outside the workspace'
+check "wspace: TMPDIR inside" has "$T/log/req_5.json" 'tmp=[^ ]*/work/.tinycode/tmp'
+check "wspace: prompt tells the model" has "$T/log/req_1.json" '<workspace>'
+check "wspace: tmp rule in prompt" has "$T/log/req_1.json" 'never /tmp'
+
+setup wsnot
+resp_tool "$S/resp_1" w1 write_file '{"path":"in.txt","content":"x"}'
+resp_text "$S/resp_2" "done"
+start_mock
+run_tc -p "work"
+stop_mock
+check "wsnot: untrusted folder needs approval" [ ! -f "$T/work/in.txt" ]
+check "wsnot: no workspace section" hasnt "$T/log/req_1.json" '<workspace>'
 
 T=
 [ -n "$KEEP" ] || rm -rf "$ROOT"

@@ -10,6 +10,7 @@
  *     Header: value
  *     X-Mock-Chunked: 1        (send body with chunked encoding, in pieces)
  *     X-Mock-Close: 1          (close the connection after the response)
+ *     X-Mock-Delay: <ms>       (wait before answering, e.g. a slow prefill)
  *     <empty line>
  *     <body>
  *
@@ -145,6 +146,7 @@ static int handle_request(int fd, char *buf, size_t *have, size_t cap)
         size_t l = (size_t)(nl - (p + 1));
         if (l && strncmp(p + 1, "X-Mock-Chunked:", 15) == 0) chunked = 1;
         else if (l && strncmp(p + 1, "X-Mock-Close:", 13) == 0) closeit = 1;
+        else if (l && strncmp(p + 1, "X-Mock-Delay:", 13) == 0) usleep((useconds_t)atoi(p + 14) * 1000);
         else if (l) {
             strncat(out, p + 1, l);
             strcat(out, "\r\n");

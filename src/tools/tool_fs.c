@@ -1,6 +1,7 @@
 /* tool_fs.c - read_file, write_file, edit_file, list_dir */
 #include "tools.h"
 #include "../compat.h"
+#include "../pdf.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -23,48 +24,11 @@ static int need_str(const json_value *in, const char *key, const char **val, buf
     return 0;
 }
 
-int tool_read_file(const json_value *in, buf_t *out)
+/* Append lines offset.. (at most limit) of text with cat -n style numbers. */
+static void number_lines(const char *data, size_t len, long offset, long limit, buf_t *out)
 {
-    const char *p;
-    char *path, *data;
-    size_t len, i, check;
-    long offset = (long)json_get_num(in, "offset", 1);
-    long limit = (long)json_get_num(in, "limit", DEFAULT_LIMIT);
     long lineno = 1, shown = 0, total;
-    const char *s, *end;
-
-    if (need_str(in, "path", &p, out)) return -1;
-    path = tool_path(p);
-    if (tc_is_dir(path)) {
-        buf_printf(out, "Error: %s is a directory (use list_dir)", p);
-        free(path);
-        return -1;
-    }
-    data = tc_read_file(path, &len);
-    if (!data) {
-        buf_printf(out, "Error: cannot read %s: %s", p, strerror(errno));
-        free(path);
-        return -1;
-    }
-    free(path);
-    check = len < 8192 ? len : 8192;
-    for (i = 0; i < check; i++) {
-        if (data[i] == 0) {
-            buf_printf(out, "Error: %s appears to be a binary file (%lu bytes)", p,
-                       (unsigned long)len);
-            free(data);
-            return -1;
-        }
-    }
-    if (len == 0) {
-        buf_puts(out, "(empty file)");
-        free(data);
-        return 0;
-    }
-    if (offset < 1) offset = 1;
-    if (limit < 1) limit = DEFAULT_LIMIT;
-    s = data;
-    end = data + len;
+    const char *s = data, *end = data + len;
     while (s < end) {
         const char *nl = memchr(s, '\n', (size_t)(end - s));
         const char *le = nl ? nl : end;
@@ -91,6 +55,99 @@ int tool_read_file(const json_value *in, buf_t *out)
         buf_printf(out, "... (%ld more lines; use offset=%ld to continue)",
                    total - (offset + shown - 1), offset + shown);
     }
+}
+
+static int has_pdf_ext(const char *p)
+{
+    size_t n = strlen(p);
+    return n > 4 && p[n - 4] == '.' && (p[n - 3] | 0x20) == 'p' && (p[n - 2] | 0x20) == 'd' &&
+           (p[n - 1] | 0x20) == 'f';
+}
+
+/* PDF: extract the text (optionally of some pages) and number its lines. */
+static int read_pdf(const json_value *in, const char *p, const char *data, size_t len,
+                    long offset, long limit, buf_t *out)
+{
+    int first = 0, last = 0, total;
+    const char *spec = json_get_str(in, "pages", NULL);
+    char err[256];
+    buf_t txt;
+    if (spec && *spec) {
+        if (pdf_parse_pages(spec, &first, &last) != 0) {
+            buf_printf(out, "Error: invalid pages '%s' (use e.g. \"3\" or \"2-5\")", spec);
+            return -1;
+        }
+    } else {
+        double pn = json_get_num(in, "pages", 0);
+        if (pn >= 1) first = last = (int)pn;
+    }
+    buf_init(&txt);
+    total = pdf_to_text(data, len, first, last, &txt, err, sizeof err);
+    if (total < 0) {
+        buf_printf(out, "Error: cannot extract text from %s: %s", p, err);
+        buf_free(&txt);
+        return -1;
+    }
+    if (first > total) {
+        buf_printf(out, "Error: %s has only %d page%s", p, total, total == 1 ? "" : "s");
+        buf_free(&txt);
+        return -1;
+    }
+    if (first < 1) first = 1;
+    if (last < 1 || last > total) last = total;
+    buf_printf(out, "[PDF, %d page%s; text of page%s %d", total, total == 1 ? "" : "s",
+               first == last ? "" : "s", first);
+    if (last != first) buf_printf(out, "-%d", last);
+    buf_puts(out, " (extracted text only, no OCR; use pages=\"N-M\" for a range)]\n");
+    number_lines(txt.p ? txt.p : "", txt.len, offset, limit, out);
+    buf_free(&txt);
+    return 0;
+}
+
+int tool_read_file(const json_value *in, buf_t *out)
+{
+    const char *p;
+    char *path, *data;
+    size_t len, i, check;
+    long offset = (long)json_get_num(in, "offset", 1);
+    long limit = (long)json_get_num(in, "limit", DEFAULT_LIMIT);
+
+    if (need_str(in, "path", &p, out)) return -1;
+    path = tool_path(p);
+    if (tc_is_dir(path)) {
+        buf_printf(out, "Error: %s is a directory (use list_dir)", p);
+        free(path);
+        return -1;
+    }
+    data = tc_read_file(path, &len);
+    if (!data) {
+        buf_printf(out, "Error: cannot read %s: %s", p, strerror(errno));
+        free(path);
+        return -1;
+    }
+    free(path);
+    if (offset < 1) offset = 1;
+    if (limit < 1) limit = DEFAULT_LIMIT;
+    if ((len >= 5 && memcmp(data, "%PDF-", 5) == 0) || (has_pdf_ext(p) && pdf_is_pdf(data, len))) {
+        int rc = read_pdf(in, p, data, len, offset, limit, out);
+        free(data);
+        return rc;
+    }
+    check = len < 8192 ? len : 8192;
+    for (i = 0; i < check; i++) {
+        if (data[i] == 0) {
+            buf_printf(out, "Error: %s appears to be a binary file (%lu bytes)", p,
+                       (unsigned long)len);
+            free(data);
+            return -1;
+        }
+    }
+    if (len == 0) {
+        buf_puts(out, "(empty file)");
+        free(data);
+        return 0;
+    }
+    number_lines(data, len, offset, limit, out);
     free(data);
     return 0;
 }

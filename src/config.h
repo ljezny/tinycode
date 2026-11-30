@@ -34,9 +34,10 @@ typedef struct {
     int plan_remind;
     int web_tools;         /* GitHub / web_fetch tools enabled */
     char github_token[256];
-    int phase_tools;       /* offer only the tool groups of the current plan phase */
+    int phase_tools;       /* 0 off, 1 filter (enforce on call), 2 hide (also unlisted) */
     char step_context[8];  /* "auto", "keep", "fresh": reset context at plan step ends */
     int repo_map;          /* put a project map into the system prompt */
+    int trust_prompt;      /* ask at start whether tinycode may work freely in the folder */
     int timeout_ms;        /* network idle timeout */
     char ca_file[1024];
     char plans_dir[512];   /* where /plan writes plans (relative to cwd) */

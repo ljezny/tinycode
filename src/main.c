@@ -1,5 +1,6 @@
 /* main.c - tinycode entry point: REPL, one-shot mode, self tests */
 #include "agent.h"
+#include "llm.h"
 #include "commands.h"
 #include "compat.h"
 #include "config.h"
@@ -109,6 +110,38 @@ static char *read_stdin_all(void)
     return buf_detach(&b);
 }
 
+/* Workspace mode: in a trusted folder tinycode may write and run commands freely
+   inside it. Trusted folders come from ~/.tinycode/trusted; in a new folder the
+   interactive session asks once. */
+static void setup_workspace(agent_t *a, int ask)
+{
+    char cwd[2048];
+    const char *home = getenv("HOME");
+    if (a->perm.auto_mode || !getcwd(cwd, sizeof cwd)) return;
+    if (perm_is_trusted_dir(cwd)) {
+        perm_set_workspace(&a->perm, cwd, 1);
+    } else if (ask && a->cfg->trust_prompt && strcmp(cwd, "/") != 0 &&
+               !(home && !strcmp(cwd, home))) {
+        char q[2300], *ans;
+        snprintf(q, sizeof q,
+                 "Let tinycode work autonomously in %s?\n"
+                 "  It may create, edit and delete files and run commands inside this folder\n"
+                 "  without asking; anything outside it (and sudo, git push, ssh...) is still\n"
+                 "  asked. [y]es / [a]lways for this folder / [N]o: ", cwd);
+        ans = prompt_line(q);
+        if (ans && (ans[0] == 'a' || ans[0] == 'A')) {
+            perm_trust_dir(cwd, 1);
+            perm_set_workspace(&a->perm, cwd, 1);
+        } else if (ans && (ans[0] == 'y' || ans[0] == 'Y')) {
+            perm_set_workspace(&a->perm, cwd, 1);
+        }
+        free(ans);
+    }
+    if (a->perm.trusted && ask)
+        printf("%sworkspace: free hand inside %s (/trust off to switch it off)%s\n", c_dim(),
+               a->perm.root, c_reset());
+}
+
 static int repl(agent_t *a)
 {
     char histfile[1100];
@@ -132,6 +165,7 @@ static int repl(agent_t *a)
         printf("%smode: %s - /help for commands, Ctrl-D to exit%s\n", c_dim(),
                a->perm.auto_mode ? "auto" : "ask", c_reset());
     }
+    setup_workspace(a, tty);
     for (;;) {
         buf_t input;
         char *line;
@@ -266,6 +300,7 @@ int main(int argc, char **argv)
         return 2;
     }
     config_apply_env(&cfg);
+
     if (profile) {
         if (!config_profile(&cfg, profile)) {
             fprintf(stderr, "tinycode: unknown profile '%s'\n", profile);
@@ -308,6 +343,7 @@ int main(int argc, char **argv)
     if (prompt) {
         if (!strcmp(prompt, "-")) prompt = stdin_prompt = read_stdin_all();
         agent_init(&agent, &cfg, 0, NULL);
+        setup_workspace(&agent, 0);
         if (prompt[0] == '/') rc = command_run(&agent, prompt) == CMD_ERROR ? 1 : 0;
         else rc = agent_user_turn(&agent, prompt) == 0 ? 0 : 1;
         ui_end_response();

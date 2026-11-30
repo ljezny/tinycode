@@ -8,9 +8,10 @@ i na PowerPC iMacu G4 s Mac OS X 10.4/10.5.
   stejné Messages API (`/v1/messages`). Ollama v LAN jede přes čisté HTTP,
   takže na starém stroji nepotřebuje TLS.
 - **Nástroje:** `bash`, `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`,
-  `github_search_code`, `github_search_repos`, `github_read`, `web_fetch`, `download`.
+  `repo_map`, `web_search`, `github_search_code`, `github_search_repos`, `github_read`, `web_fetch`,
+  `download`.
 - **Příkazy:** `/plan`, `/goal`, skilly (`/skills`, `/<skill>`), `/compact`, `/model`, `/profile`, `/models`, `/mode`,
-  `/cost`, `/init`, `/clear`, `/help`, `/exit`.
+  `/cost`, `/context`, `/trust`, `/init`, `/clear`, `/help`, `/exit`.
 - **TLS:** vendorovaný BearSSL (výchozí, TLS 1.2), volitelně OpenSSL, nebo bez TLS.
 
 ## Sestavení
@@ -74,8 +75,9 @@ odpověď nebo příkaz, dvojité Ctrl-C ukončí program a Ctrl-D (nebo `/exit`
 | `/profile [jméno]` | seznam nebo přepnutí endpoint profilu |
 | `/models` | modely na serveru (Ollama `/api/tags`, Anthropic `/v1/models`) |
 | `/mode ask\|auto` | ptát se na `write_file`/`edit_file`/`bash`, nebo ne |
-| `/context` | velikost kontextu (odkud se vzala), zaplnění a odhad rozpadu: system prompt, nástroje, historie, obrázky |
-| `/cost` | tokeny a odhad ceny |
+| `/context` | velikost kontextu (odkud se vzala), zaplnění a odhad rozpadu: system prompt, nástroje, historie, obrázky; rychlost (prefill, tok/s) a stav cache |
+| `/cost` | tokeny, odhad ceny a rychlost |
+| `/trust [on\|off\|always\|forget]` | volná ruka uvnitř aktuální složky (viz Pracovní složka) |
 | `/init` | nechá agenta vytvořit `TINYCODE.md` s popisem projektu |
 | `/clear`, `/help`, `/exit` | |
 
@@ -89,7 +91,7 @@ V neinteraktivním režimu (`-p`) se v režimu `ask` zápisy a `bash` zamítají
 ```ini
 profile = ollama                 # výchozí profil
 mode = ask                       # ask | auto
-max_turns = 50                   # kol s nástroji na jednu zprávu
+max_turns = 50                   # kol s nástroji BEZ pokroku (změna souboru, úspěšný příkaz, krok plánu); strop 10×
 goal_max_turns = 30              # pokračovacích kol pro /goal
 show_thinking = 1
 timeout = 300                    # síťový timeout v sekundách
@@ -125,11 +127,20 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   nástroje. U běžných kol s nástroji je vypnuté. Po zacyklení nebo useknutí odpovědi
   je vypnuté vždy. Další hodnoty: `on`, `off` a `model` (výchozí: pole
   `thinking` se neposílá).
-- **`phase_tools = 1`:** v každé fázi plánu dostane model jen skupiny nástrojů ze
-  šablony, `(tools: read, write, bash, web)`. Například prostředí má `read, bash`
-  a implementace nemá webové nástroje. `confirm_plan` je k dispozici jen v kontrolním
-  bodě, `verify_requirement` jen u plánů s požadavky. Volání jiného nástroje vrátí
-  vysvětlení, které skupiny teď platí.
+- **`phase_tools = filter | hide | off`:** skupiny nástrojů podle fáze plánu ze šablony,
+  `(tools: read, write, bash, web)`. Například prostředí má `read, bash` a implementace
+  nemá webové nástroje. Výchozí `filter` posílá po celou dobu plánu **stejný seznam
+  nástrojů**, aby se neztrácela cache. Skupiny hlídá až při volání: nástroj mimo fázi
+  vrátí vysvětlení, které skupiny teď platí. `hide` nástroje mimo fázi ze seznamu
+  vynechá: model jich vidí méně, ale každá změna fáze znamená prefill celé konverzace.
+- **Statistiky rychlosti:** stavový řádek po každé odpovědi ukazuje prefill (dobu do
+  prvního tokenu), shodný začátek požadavku s předchozím a tok/s. `/context` navíc
+  vypíše průměrný a nejdelší prefill, změřenou rychlost prefillu a od které zprávy se
+  požadavek liší. Počítá i **prefilly celé konverzace** (změnil se systémový prompt
+  nebo nástroje) a **ztrátu cache na serveru**. Ta nastane, když začátek požadavku
+  zůstal stejný, ale prefill trval tak dlouho, jako by Ollama počítala celý kontext
+  znovu (model se uvolnil z paměti po `OLLAMA_KEEP_ALIVE`, jiný klient, nebo model
+  cache neumí znovu použít).
 - **`step_context = auto | fresh | keep`:** po dokončení kroku plánu tinycode
   konverzaci smaže a začne znovu se zadáním, poslední zprávou modelu a stavem plánu
   (deník, poznámky, aktuální krok). Souhrn sestaví sám, bez volání modelu. `auto`
@@ -171,6 +182,13 @@ přečíst i sám přes `read_file` (screenshoty, diagramy v projektu). Podporov
 a WebP. Obrázky nad 3,7 MB se na macOS zmenší přes `sips`. Funguje s Anthropicem i s Ollama
 modely, které mají schopnost `vision` (oba qwen modely na serveru ji mají).
 
+**PDF:** `read_file` i `web_fetch` umí PDF – vrátí vytažený text (bez OCR, takže naskenované stránky
+text nemají a dostanou poznámku) s hlavičkou `--- page N ---` před každou stránkou a s čísly
+řádků jako u textu, takže funguje i `offset`/`limit`. Parametrem `pages` se vybírají stránky
+(`"3"`, `"2-5"`, `"4-"`). Parser je vlastní v čistém C (`pdf.c`, `inflate.c`, bez zlib):
+objektové streamy, FlateDecode/LZW/ASCII85/ASCIIHex, ToUnicode CMapy, WinAnsi/MacRoman
+a `/Differences` včetně českých znaků. Šifrovaná PDF hlásí chybu.
+
 **Kontext a auto-compact:** po každé odpovědi REPL ukáže zaplnění, např.
 `[##........] context 26k / 131k (20%) - auto-compact at 80%`. U Ollamy se skutečná délka
 kontextu zjistí ze serveru (`/api/ps`, jinak `num_ctx` z `/api/show`), pokud ji v configu
@@ -192,6 +210,8 @@ zavolat `exit_plan_mode`.
 **GitHub a web:** model umí hledat kód ve veřejných repozitářích (`github_search_code`,
 GitHub code search), hledat repozitáře (`github_search_repos`), číst soubory a adresáře
 (`github_read`) a stahovat stránky jako text (`web_fetch`, s přesměrováním a stránkováním).
+`web_search` hledá na webu přes DuckDuckGo bez klíče. Posílá POST formulář, při captche
+zkusí verzi lite, mezi dotazy drží pauzu 1,5 s a vrací název, URL a úryvek.
 Jsou jen pro čtení, takže nepotřebují schválení a fungují i v plánovacím režimu. Hledání kódu
 potřebuje GitHub token: vezme se z `GITHUB_TOKEN`/`GH_TOKEN`, z `github_token` v configu,
 nebo automaticky z `gh auth token`. Token se posílá jen na `api.github.com`. Dotazy a URL
@@ -311,10 +331,29 @@ se přidávají do system promptu (obdoba `CLAUDE.md`).
 (`accept = 0.0.0.0:8443`, `connect = api.anthropic.com:443`) a
 `anthropic.base_url = http://proxy:8443`.
 
+### Pracovní složka (autoapprove)
+
+Při startu v nové složce se tinycode zeptá, jestli v ní smí pracovat sám:
+`[y]es` platí pro toto sezení, `[a]lways` si složku zapamatuje v `~/.tinycode/trusted`.
+Pak platí:
+- zápis, úpravy a mazání souborů i příkazy **uvnitř složky** proběhnou bez ptaní;
+- **mimo složku** se tinycode ptá vždy. Patří sem zápis jinam, přesměrování `>` mimo
+  složku, `cp`/`rm`/`mv` s cestou ven, čtení mimo složku a systémové adresáře, `$HOME`
+  a `..` ven;
+- **rizikové příkazy** se ptají i uvnitř: `sudo`, `git push`, `ssh`/`scp`,
+  `| sh`, `brew install`, `npm -g`, `launchctl`…;
+- dočasné soubory jdou do `.tinycode/tmp` uvnitř složky (`TMPDIR`, `TMP`, `TEMP`
+  ukazují tam) a model to má napsané v promptu;
+- v `-p` režimu platí jen pro složky v `~/.tinycode/trusted`; mimo složku pak
+  požadavek rovnou odmítne.
+
+`/trust off` režim vypne, `/trust always` složku zapamatuje, `/trust forget` ji odebere.
+`trust_prompt = 0` otázku při startu vypne. `mode = auto` dál schvaluje úplně všechno.
+
 ## Testy
 
 ```sh
-make test        # 612 unit kontrol (C) + 265 end-to-end testů proti mock serveru (offline)
+make test        # 740 unit kontrol (C) + 305 end-to-end testů proti mock serveru (offline)
 make test-live   # TLS na api.anthropic.com + reálný agent proti Ollamě (OLLAMA_URL, OLLAMA_MODEL)
 ```
 
@@ -332,6 +371,8 @@ agent.c       historie zpráv, agentní smyčka, /goal, /compact, system prompt
 tools/        bash, read/write/edit, list_dir, grep, glob, web/GitHub
 repomap.c     mapa projektu (soubory + definice) bez ctags
 perm.c        povolování akcí
+pdf.c         text z PDF (objekty, streamy, fonty/CMapy, interpret obsahu)
+inflate.c     DEFLATE/zlib dekodér (bez zlib)
 llm.c         Messages API: stavba requestu, SSE stream → content bloky, retry
 sse.c         SSE parser            http.c  HTTP/1.1 klient, chunked, keep-alive
 net.c         TCP se select()       tls.h   tls_bearssl.c / tls_openssl.c / tls_none.c

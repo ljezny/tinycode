@@ -133,6 +133,7 @@ static int handle_event_json(llm_stream *s, const json_value *ev)
             }
         }
     } else if (strcmp(type, "content_block_delta") == 0) {
+        if (!s->t_first) s->t_first = tc_now_ms();
         const json_value *d = json_get(ev, "delta");
         const char *dt = json_get_str(d, "type", "");
         if (!s->cur) {
@@ -406,9 +407,82 @@ void llm_result_free(llm_result *r)
     r->content = NULL;
 }
 
+double llm_prefix_diff(const char *a, const char *b, char *out, size_t outlen, int *full)
+{
+    size_t i = 0, lb = strlen(b);
+    const char *pm, *pt, *ps, *q;
+    int idx = 0, total = 0;
+    double pct;
+    *full = 0;
+    if (!a) {
+        snprintf(out, outlen, "first request");
+        return -1;
+    }
+    while (a[i] && a[i] == b[i]) i++;
+    if (!a[i] && !b[i]) {
+        snprintf(out, outlen, "identical to the previous request");
+        return 100;
+    }
+    pct = lb ? (double)i * 100 / (double)lb : 0.0;
+    if (strcmp(a + i, "]}") == 0) { /* the previous request is a prefix: pure append */
+        int n = 0, depth = 0, instr = 0;
+        const char *m = strstr(a, ",\"messages\":");
+        for (q = m ? strchr(m, '[') : NULL; q && *++q;) {
+            if (instr) {
+                if (*q == '\\' && q[1]) q++;
+                else if (*q == '"') instr = 0;
+            } else if (*q == '"') instr = 1;
+            else if (*q == '{' || *q == '[') { if (!depth++ && *q == '{') n++; }
+            else if (*q == '}' || *q == ']') { if (!depth--) break; }
+        }
+        snprintf(out, outlen, "only new messages appended (from messages[%d])", n);
+        return pct;
+    }
+    ps = strstr(b, ",\"system\":");
+    pt = strstr(b, ",\"tools\":");
+    pm = strstr(b, ",\"messages\":");
+    if (pm && (q = strchr(pm, '[')) != NULL) {
+        /* count the top-level objects of the messages array (string-aware) */
+        int depth = 0, instr = 0;
+        for (q++; *q; q++) {
+            if (instr) {
+                if (*q == '\\' && q[1]) q++;
+                else if (*q == '"') instr = 0;
+                continue;
+            }
+            if (*q == '"') instr = 1;
+            else if (*q == '{' || *q == '[') {
+                if (depth == 0 && *q == '{') {
+                    total++;
+                    if ((size_t)(q - b) <= i) idx = total - 1;
+                }
+                depth++;
+            } else if (*q == '}' || *q == ']') {
+                if (depth == 0) break;
+                depth--;
+            }
+        }
+    }
+    if (ps && (size_t)(ps - b) > i) {
+        snprintf(out, outlen, "differs in the request header (model/max_tokens/thinking)");
+    } else if (pt && (size_t)(pt - b) > i) {
+        snprintf(out, outlen, "SYSTEM PROMPT changed - full prefill");
+        *full = 1;
+    } else if (pm && (size_t)(pm - b) > i) {
+        snprintf(out, outlen, "TOOLS changed - full prefill");
+        *full = 1;
+    } else {
+        snprintf(out, outlen, "differs from messages[%d] of %d", idx, total);
+    }
+    return pct;
+}
+
 int llm_send(const profile_t *p, const llm_request *req, const llm_cb *cb, void *ud,
              llm_result *res, int timeout_ms)
 {
+    static char *prev_body;
+    static char prev_profile[64];
+    long long t0;
     char url[700], keyhdr[300], err[512];
     const char *headers[6];
     char *body;
@@ -431,6 +505,16 @@ int llm_send(const profile_t *p, const llm_request *req, const llm_cb *cb, void 
     }
     headers[nh] = NULL;
     body = llm_build_request(p, req);
+    /* prompt-cache check: how much of this request equals the previous one */
+    if (strcmp(prev_profile, p->name) != 0) {
+        free(prev_body);
+        prev_body = NULL;
+    }
+    res->prefix_pct = llm_prefix_diff(prev_body, body, res->prefix, sizeof res->prefix,
+                                      &res->full_prefill);
+    free(prev_body);
+    prev_body = xstrdup(body);
+    tc_strlcpy(prev_profile, p->name, sizeof prev_profile);
 
     for (attempt = 0; attempt < 5; attempt++) {
         http_response resp;
@@ -447,8 +531,11 @@ int llm_send(const profile_t *p, const llm_request *req, const llm_cb *cb, void 
         x.st = &st;
         x.resp = &resp;
 
+        t0 = tc_now_ms();
         rc = http_request("POST", url, headers, body, strlen(body), body_cb, &x, &resp,
                           timeout_ms, err, sizeof err);
+        res->total_ms = tc_now_ms() - t0;
+        res->ttft_ms = st.t_first ? st.t_first - t0 : res->total_ms;
         if (rc == 0 && x.is_sse) sse_finish(&x.sse);
         res->http_status = resp.status;
 

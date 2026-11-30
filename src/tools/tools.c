@@ -22,11 +22,14 @@ static const tool_def TOOLS[] = {
     {"read_file",
      "Read a file. Text output lines are prefixed with line numbers (cat -n style); "
      "use offset/limit for large files. Images (PNG, JPEG, GIF, WebP) are returned as "
-     "images you can see, e.g. screenshots or diagrams.",
+     "images you can see, e.g. screenshots or diagrams. PDFs are returned as extracted "
+     "text (no OCR, so scanned pages have none), one '--- page N ---' header per page; "
+     "use pages to pick pages.",
      "{\"type\":\"object\",\"properties\":{"
      "\"path\":{\"type\":\"string\",\"description\":\"File path\"},"
      "\"offset\":{\"type\":\"integer\",\"description\":\"1-based line to start at\"},"
-     "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default 2000)\"}"
+     "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default 2000)\"},"
+     "\"pages\":{\"type\":\"string\",\"description\":\"PDF only: page or range, e.g. \\\"3\\\" or \\\"2-5\\\" (default all)\"}"
      "},\"required\":[\"path\"]}",
      1, tool_read_file, 0},
     {"write_file",
@@ -82,6 +85,15 @@ static const tool_def TOOLS[] = {
      "\"path\":{\"type\":\"string\",\"description\":\"Subdirectory (default: whole project)\"}"
      "}}",
      1, tool_repo_map, 0},
+    {"web_search",
+     "Search the web (DuckDuckGo). Returns numbered results with title, URL and snippet; "
+     "read the pages you need with web_fetch. Use it for documentation, error messages, "
+     "library versions and general information. Keep queries short and specific.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"query\":{\"type\":\"string\",\"description\":\"Search query\"},"
+     "\"count\":{\"type\":\"integer\",\"description\":\"Number of results (default 8, max 20)\"}"
+     "},\"required\":[\"query\"]}",
+     1, tool_web_search, 1},
     {"github_search_code",
      "Search code in public GitHub repositories (GitHub code search). Use it to find how "
      "others use an API or implement something. Returns repo, path and matching fragments; "
@@ -113,9 +125,11 @@ static const tool_def TOOLS[] = {
      1, tool_github_read, 1},
     {"web_fetch",
      "Fetch a web page or file by URL (documentation, README, issue, API reference) and "
-     "return it as plain text. Long pages are paged: use start for the next part.",
+     "return it as plain text. PDFs are converted to text (pages selects a range). Long "
+     "pages are paged: use start for the next part.",
      "{\"type\":\"object\",\"properties\":{"
      "\"url\":{\"type\":\"string\"},"
+     "\"pages\":{\"type\":\"string\",\"description\":\"PDF only: page range, e.g. 3 or 2-5\"},"
      "\"start\":{\"type\":\"integer\",\"description\":\"Character offset (default 0)\"},"
      "\"max_chars\":{\"type\":\"integer\",\"description\":\"Default 20000\"}"
      "},\"required\":[\"url\"]}",

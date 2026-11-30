@@ -66,6 +66,9 @@ int tool_github_search_code(const json_value *in, buf_t *out);
 int tool_github_search_repos(const json_value *in, buf_t *out);
 int tool_github_read(const json_value *in, buf_t *out);
 int tool_web_fetch(const json_value *in, buf_t *out);
+int tool_web_search(const json_value *in, buf_t *out);
+/* DuckDuckGo result page (html or lite) -> numbered list; returns count */
+int ddg_parse(const char *html, int lite, int max, buf_t *out);
 int tool_download(const json_value *in, buf_t *out);
 void web_set_github_token(const char *t);
 int github_repo_name(const char *in, char *out, size_t outlen);

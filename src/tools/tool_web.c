@@ -2,6 +2,7 @@
 #include "tools.h"
 #include "../compat.h"
 #include "../http.h"
+#include "../pdf.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -13,7 +14,7 @@
 #include <unistd.h>
 
 #define WEB_TIMEOUT 30000
-#define FETCH_MAX (2 * 1024 * 1024)
+#define FETCH_MAX (16 * 1024 * 1024) /* large enough for PDFs */
 #define DEFAULT_CHARS 20000
 
 /* ---------------- configuration ---------------- */
@@ -561,6 +562,38 @@ int tool_web_fetch(const json_value *in, buf_t *out)
         http_response_free(&resp);
         return -1;
     }
+    if (strstr(resp.content_type, "application/pdf") ||
+        pdf_is_pdf(buf_str(&resp.body), resp.body.len)) {
+        /* PDF: extract the text (pages parameter like read_file) */
+        int first = 0, last = 0, np;
+        const char *pg = json_get_str(in, "pages", NULL);
+        buf_t t;
+        if (pg && *pg && pdf_parse_pages(pg, &first, &last) != 0) {
+            buf_printf(out, "Error: invalid pages \"%s\" (use e.g. \"3\" or \"2-5\")", pg);
+            http_response_free(&resp);
+            return -1;
+        }
+        if (resp.truncated) {
+            buf_printf(out, "Error: %s is a PDF larger than the download limit", final);
+            http_response_free(&resp);
+            return -1;
+        }
+        buf_init(&t);
+        np = pdf_to_text(buf_str(&resp.body), resp.body.len, first, last, &t, err, sizeof err);
+        if (np < 0) {
+            buf_printf(out, "Error: %s is a PDF and its text could not be extracted: %s", final,
+                       err);
+            buf_free(&t);
+            http_response_free(&resp);
+            return -1;
+        }
+        clean = utf8_sanitize(buf_str(&t), t.len, &clen);
+        buf_free(&t);
+        buf_printf(out, "URL: %s\nPDF, %d pages (extracted text only, no OCR; use pages "
+                        "\"a-b\" for a range)\nLength: %lu characters\n\n", final, np,
+                   (unsigned long)clen);
+        goto emit;
+    }
     if (memchr(buf_str(&resp.body), 0, resp.body.len < 4096 ? resp.body.len : 4096)) {
         buf_printf(out, "Error: %s is binary content (%s)", final, resp.content_type);
         http_response_free(&resp);
@@ -576,7 +609,8 @@ int tool_web_fetch(const json_value *in, buf_t *out)
     buf_printf(out, "URL: %s\n", final);
     if (resp.content_type[0]) buf_printf(out, "Content-Type: %s\n", resp.content_type);
     buf_printf(out, "Length: %lu characters%s\n\n", (unsigned long)clen,
-               resp.truncated ? " (download truncated at 2 MB)" : "");
+               resp.truncated ? " (download truncated at 16 MB)" : "");
+emit:
     if ((size_t)start >= clen) {
         buf_printf(out, "(start=%ld is past the end)", start);
     } else {
@@ -636,5 +670,179 @@ int tool_download(const json_value *in, buf_t *out)
                resp.content_type[0] ? resp.content_type : "unknown type", final);
     free(path);
     http_response_free(&resp);
+    return 0;
+}
+
+/* ---------------- web search (DuckDuckGo, no key) ---------------- */
+
+static const char *ddg_url(int lite)
+{
+    const char *e = getenv(lite ? "TINYCODE_DDG_LITE" : "TINYCODE_DDG_HTML");
+    if (e && *e) return e;
+    return lite ? "https://lite.duckduckgo.com/lite/" : "https://html.duckduckgo.com/html/";
+}
+
+static int hexv(int c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* href of a result: unwrap //duckduckgo.com/l/?uddg=<encoded>&rut=... */
+static void ddg_target(const char *href, size_t n, buf_t *out)
+{
+    buf_t h;
+    const char *u, *e;
+    buf_init(&h);
+    html_to_text(href, n, &h); /* &amp; -> & */
+    u = strstr(buf_str(&h), "uddg=");
+    if (u) {
+        u += 5;
+        e = strchr(u, '&');
+        if (!e) e = u + strlen(u);
+        while (u < e) {
+            if (*u == '%' && u + 2 < e && hexv(u[1]) >= 0 && hexv(u[2]) >= 0) {
+                buf_putc(out, (char)(hexv(u[1]) * 16 + hexv(u[2])));
+                u += 3;
+            } else {
+                buf_putc(out, *u == '+' ? ' ' : *u);
+                u++;
+            }
+        }
+    } else {
+        const char *s = buf_str(&h);
+        while (*s == ' ' || *s == '\n') s++;
+        if (s[0] == '/' && s[1] == '/') buf_puts(out, "https:");
+        buf_puts(out, s);
+    }
+    buf_free(&h);
+}
+
+/* text inside an element: from the '>' after pos to the closing tag 'end' */
+static void inner_text(const char *pos, const char *limit, const char *end, buf_t *out)
+{
+    const char *gt = strchr(pos, '>'), *close;
+    buf_t t;
+    const char *s;
+    int sp = 0;
+    if (!gt || gt >= limit) return;
+    gt++;
+    close = strstr(gt, end);
+    if (!close || close > limit) close = limit;
+    buf_init(&t);
+    html_to_text(gt, (size_t)(close - gt), &t);
+    for (s = buf_str(&t); *s; s++) { /* collapse whitespace */
+        if (*s == ' ' || *s == '\n' || *s == '\t' || *s == '\r') {
+            sp = out->len > 0;
+            continue;
+        }
+        if (sp) buf_putc(out, ' ');
+        sp = 0;
+        buf_putc(out, *s);
+    }
+    buf_free(&t);
+}
+
+/* Parse DuckDuckGo html or lite results; returns count. */
+int ddg_parse(const char *html, int lite, int max, buf_t *out)
+{
+    const char *link = lite ? "class='result-link'" : "class=\"result__a\"";
+    const char *snip = lite ? "class='result-snippet'" : "class=\"result__snippet\"";
+    const char *p = html;
+    int n = 0;
+    while (n < max && (p = strstr(p, link)) != NULL) {
+        const char *a = p, *next, *href, *hend, *sn;
+        buf_t url, title, text;
+        while (a > html && strncmp(a, "<a", 2) != 0) a--;
+        next = strstr(p + 1, link);
+        if (!next) next = p + strlen(p);
+        buf_init(&url);
+        buf_init(&title);
+        buf_init(&text);
+        href = strstr(a, "href=");
+        if (href && href < p + strlen(link) + 400) {
+            char q = href[5];
+            href += 6;
+            hend = strchr(href, q);
+            if (hend) ddg_target(href, (size_t)(hend - href), &url);
+        }
+        inner_text(p, next, "</a>", &title);
+        sn = strstr(p, snip);
+        if (sn && sn < next) inner_text(sn, next, lite ? "</td>" : "</a>", &text);
+        if (url.len && title.len && !strstr(url.p, "duckduckgo.com/y.js") &&
+            !strstr(url.p, "ad_provider")) {
+            n++;
+            buf_printf(out, "%d. %s\n   %s\n", n, title.p, url.p);
+            if (text.len) buf_printf(out, "   %s\n", text.p);
+        }
+        buf_free(&url);
+        buf_free(&title);
+        buf_free(&text);
+        p = next;
+    }
+    return n;
+}
+
+int tool_web_search(const json_value *in, buf_t *out)
+{
+    static long long last_ms;
+    const char *q = json_get_str(in, "query", NULL);
+    int count = (int)json_get_num(in, "count", 8), lite, n = 0, blocked = 0;
+    const char *hdrs[] = {"Content-Type: application/x-www-form-urlencoded",
+                          "Accept: text/html", NULL};
+    char err[512];
+    buf_t body, res;
+    if (!q || !*q) {
+        buf_puts(out, "Error: missing required string parameter 'query'");
+        return -1;
+    }
+    if (count < 1) count = 1;
+    if (count > 20) count = 20;
+    buf_init(&body);
+    buf_puts(&body, "q=");
+    url_encode(&body, q);
+    buf_init(&res);
+    for (lite = 0; lite < 2 && n == 0; lite++) {
+        http_response resp;
+        int rc;
+        /* DuckDuckGo answers bursts with a captcha: keep >= 1.5 s between searches */
+        long long now = tc_now_ms();
+        if (last_ms && now - last_ms < 1500) tc_sleep_ms((int)(1500 - (now - last_ms)));
+        last_ms = tc_now_ms();
+        http_response_init(&resp);
+        resp.max_body = 2 * 1024 * 1024;
+        rc = http_request("POST", ddg_url(lite), hdrs, body.p, body.len, NULL, NULL, &resp,
+                          WEB_TIMEOUT, err, sizeof err);
+        if (rc != 0) {
+            buf_printf(&res, "%s: %s; ", lite ? "lite" : "html", err);
+        } else if (resp.status == 200) {
+            n = ddg_parse(buf_str(&resp.body), lite, count, out);
+            if (n == 0 && strstr(buf_str(&resp.body), "anomaly")) blocked = 1;
+        } else {
+            if (resp.status == 202 || resp.status == 403 || resp.status == 429) blocked = 1;
+            buf_printf(&res, "%s: HTTP %d; ", lite ? "lite" : "html", resp.status);
+        }
+        http_response_free(&resp);
+    }
+    buf_free(&body);
+    if (n == 0) {
+        int failed = blocked || res.len > 0;
+        if (blocked)
+            buf_printf(out, "Error: DuckDuckGo is rate limiting automated searches right now "
+                            "(captcha). Wait a minute and retry with fewer searches, or use "
+                            "github_search_code/github_search_repos and web_fetch of known "
+                            "documentation URLs.");
+        else if (res.len)
+            buf_printf(out, "Error: web search failed (%s)", res.p);
+        else
+            buf_printf(out, "No results for \"%s\". Try fewer or different words.", q);
+        buf_free(&res);
+        return failed ? -1 : 0;
+    }
+    buf_free(&res);
+    buf_printf(out, "\n(%d results from DuckDuckGo for \"%s\". Read a page with web_fetch; "
+                    "snippets can be outdated.)", n, q);
     return 0;
 }

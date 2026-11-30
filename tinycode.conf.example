@@ -1,7 +1,7 @@
 # Copy to ~/.tinycode/config
 profile = ollama
 mode = ask
-max_turns = 50
+max_turns = 50          # tool rounds without progress before stopping (hard cap 10x)
 goal_max_turns = 30
 show_thinking = 1
 timeout = 300

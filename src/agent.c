@@ -55,7 +55,10 @@ void agent_update_tools(agent_t *a)
     if (a->plan_mode) flags |= TOOLS_PLAN | TOOLS_READONLY;
     if (skills_count() > 0) flags |= TOOLS_SKILL;
     if (a->tp) flags |= TOOLS_TASKS;
-    if (a->tp && a->tp->review_pending) flags |= TOOLS_CHECKPOINT;
+    /* phase_tools = filter (default): the tool list stays the same for the whole plan
+       (changing it invalidates the prompt cache = full prefill); phase groups are
+       enforced when a tool is called. hide: also leave other groups out of the list. */
+    if (a->tp && (a->tp->review_pending || a->cfg->phase_tools != 2)) flags |= TOOLS_CHECKPOINT;
     if (a->tp && a->tp->nreq > 0) flags |= TOOLS_REQS;
     if (!a->cfg->web_tools) flags |= TOOLS_NOWEB;
     a->ever_flags |= flags & (TOOLS_GOAL | TOOLS_PLAN | TOOLS_SKILL | TOOLS_TASKS);
@@ -71,11 +74,16 @@ void agent_update_tools(agent_t *a)
             tc_strlcpy(a->groups_phase, ph->title, sizeof a->groups_phase);
         }
     }
-    if (flags == a->tool_flags && a->tools && strcmp(groups, a->tool_groups) == 0) return;
-    json_free(a->tools);
-    a->tools = tools_json_for(flags, groups);
-    a->tool_flags = flags;
-    tc_strlcpy(a->tool_groups, groups, sizeof a->tool_groups);
+    {
+        const char *listed = a->cfg->phase_tools == 2 ? groups : "";
+        int same = flags == a->tool_flags && a->tools && strcmp(listed, a->listed_groups) == 0;
+        tc_strlcpy(a->tool_groups, groups, sizeof a->tool_groups); /* enforced in run_tool */
+        if (same) return;
+        json_free(a->tools);
+        a->tools = tools_json_for(flags, listed);
+        a->tool_flags = flags;
+        tc_strlcpy(a->listed_groups, listed, sizeof a->listed_groups);
+    }
 }
 
 void agent_set_plan_mode(agent_t *a, int on)
@@ -178,6 +186,15 @@ char *agent_system_prompt(agent_t *a)
         snprintf(gpath, sizeof gpath, "%s/.tinycode/TINYCODE.md", home);
         append_file_section(&b, "user_instructions", gpath);
     }
+    if (a->perm.trusted && !a->perm.auto_mode)
+        buf_printf(&b,
+            "\n<workspace>\nYou may work autonomously inside %s: create, edit and delete "
+            "files there and run commands without asking - the user approved it. Keep "
+            "everything inside this folder. Temporary files go to %s/.tinycode/tmp (TMPDIR "
+            "points there) - never /tmp or other folders. Anything outside the workspace "
+            "(writing elsewhere, system changes, installing globally, sudo, git push, ssh) "
+            "needs the user's approval, which tinycode asks for; prefer solutions that stay "
+            "inside.\n</workspace>\n", a->perm.root, a->perm.root);
     append_file_section(&b, "project_instructions", "TINYCODE.md");
     if (a->cfg->repo_map) {
         /* built once per session and working directory: the prompt must stay stable */
@@ -1057,18 +1074,74 @@ static int maybe_step_reset(agent_t *a, const json_value *last_assistant, int fi
     return 1;
 }
 
+static void agent_record_speed(agent_t *a, const llm_result *res)
+{
+    long long in = res->usage.input + res->usage.cache_read + res->usage.cache_write;
+    double pct = res->prefix_pct < 0 ? 0 : res->prefix_pct;
+    /* tokens the server has to process if its cache works: the changed tail */
+    double est_new = (double)in * (100.0 - pct) / 100.0 + 30;
+    a->st_reqs++;
+    a->last_lost = 0;
+    if (res->usage.cache_read == 0 && res->usage.cache_write == 0 && res->ttft_ms > 0) {
+        if (est_new >= 1500) {
+            double rate = est_new * 1000.0 / (double)res->ttft_ms;
+            if (rate > a->st_rate) a->st_rate = rate;
+        }
+        /* stable prompt but the prefill took as long as recomputing most of it:
+           the server lost its cache (model unloaded after keep_alive, other client,
+           or the model cannot reuse it) */
+        if (!res->full_prefill && res->prefix_pct >= 80 && a->st_rate > 0 &&
+            res->ttft_ms > 2000 &&
+            (double)res->ttft_ms > 3.0 * (est_new * 1000.0 / a->st_rate + 500.0) &&
+            (double)res->ttft_ms * a->st_rate / 1000.0 > (double)in * 0.5) {
+            a->last_lost = 1;
+            a->st_lost++;
+        }
+    }
+    a->last_in = in;
+    a->st_prefill_ms += res->ttft_ms;
+    if (res->ttft_ms > a->st_max_prefill_ms) a->st_max_prefill_ms = res->ttft_ms;
+    if (res->total_ms > res->ttft_ms) a->st_gen_ms += res->total_ms - res->ttft_ms;
+    a->st_out += res->usage.output;
+    if (res->full_prefill) a->st_full++;
+    a->last_prefill_ms = res->ttft_ms;
+    a->last_total_ms = res->total_ms;
+    a->last_out = res->usage.output;
+    a->last_prefix_pct = res->prefix_pct;
+    a->last_full = res->full_prefill;
+    tc_strlcpy(a->last_prefix, res->prefix, sizeof a->last_prefix);
+}
+
+static double gen_rate(long long out, long long ms)
+{
+    return ms > 0 ? (double)out * 1000.0 / (double)ms : 0.0;
+}
+
 static int run_loop(agent_t *a)
 {
-    int turn, loops = 0, cutoffs = 0;
+    int turn, loops = 0, cutoffs = 0, idle = 0, same = 0;
+    unsigned long long last_sig = 0;
     profile_t *p = config_active(a->cfg);
-    for (turn = 0; turn < a->cfg->max_turns; turn++) {
+    /* max_turns limits tool rounds WITHOUT progress (no file change, no successful
+       command, no plan update); a hard cap of 10x guards against endless churn */
+    for (turn = 0;; turn++) {
+        if (a->cfg->max_turns > 0 &&
+            (idle >= a->cfg->max_turns || turn >= a->cfg->max_turns * 10)) {
+            if (idle >= a->cfg->max_turns)
+                ui_info("[no progress in %d tool rounds (no file changes, successful "
+                        "commands or plan updates) - stopped; send a message to continue]",
+                        idle);
+            else
+                ui_info("[stopped after %d tool rounds; send a message to continue]", turn);
+            return 0;
+        }
         llm_request req;
         llm_result res;
         json_value *msg, *blk, *results;
         char *system, *status;
         int rc, ntools = 0, interrupted = 0, hit_limit;
 
-        int done_before, step_before;
+        int done_before, step_before, progressed;
         agent_update_tools(a); /* plan phase may have changed the tool groups */
         set_output_limit(a);
         system = agent_system_prompt(a);
@@ -1114,6 +1187,7 @@ static int run_loop(agent_t *a)
             return -1;
         }
         add_usage(a, &res.usage);
+        agent_record_speed(a, &res);
         if (p->detect_context && !p->context_set && strcmp(p->context_source, "server") != 0) {
             p->detected_for[0] = 0;
             detect_context(a, 1); /* the model is loaded now: /api/ps knows the size */
@@ -1136,6 +1210,7 @@ static int run_loop(agent_t *a)
                     p->max_tokens ? p->max_tokens : 8192);
 
         results = json_array();
+        progressed = 0;
         done_before = a->tp ? tplan_done_count(a->tp) : 0;
         step_before = a->tp && tplan_current(a->tp) ? tplan_current(a->tp)->id : 0;
         a->tool_err = 0;
@@ -1160,9 +1235,54 @@ static int run_loop(agent_t *a)
                 continue;
             }
             json_push(results, run_tool(a, blk));
-            if (json_get_bool(json_last(results), "is_error", 0)) a->tool_err = 1;
+            {
+                const char *tname = json_get_str(blk, "name", "");
+                const tool_def *td = tool_find(tname);
+                int err = json_get_bool(json_last(results), "is_error", 0);
+                char *in = json_to_string(json_get(blk, "input"));
+                unsigned long long h = 1469598103934665603ULL; /* FNV-1a of name+input */
+                const char *c;
+                if (err) a->tool_err = 1;
+                /* progress: a successful change (write, edit, command, download) or a
+                   successful plan/goal tool call */
+                else if (!td || !td->readonly) progressed = 1;
+                for (c = tname; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
+                h = (h ^ 1) * 1099511628211ULL;
+                for (c = in ? in : ""; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
+                free(in);
+                if (h == last_sig) {
+                    same++;
+                } else {
+                    same = 0;
+                    last_sig = h;
+                }
+                if (same >= 2) { /* third identical call in a row */
+                    json_value *tb = json_object();
+                    char m[300];
+                    snprintf(m, sizeof m, "<reminder>You called %s with identical input %d "
+                             "times in a row; the result will not change. Do something "
+                             "different: read the error, change the approach, or ask the "
+                             "user.</reminder>", tname, same + 1);
+                    json_set(tb, "type", json_string("text"));
+                    json_set(tb, "text", json_string(m));
+                    json_push(results, tb);
+                    ui_info("[repeated %s call %d times - told the model to change approach]",
+                            tname, same + 1);
+                    progressed = 0;
+                }
+            }
             if (tc_interrupted) interrupted = 1;
         }
+        if (a->tp && (tplan_done_count(a->tp) != done_before ||
+                      (tplan_current(a->tp) ? tplan_current(a->tp)->id : 0) != step_before))
+            progressed = 1;
+        if (same >= 5) {
+            append_user_blocks(a, results); /* every tool_use keeps its tool_result */
+            ui_error("the model repeats the same %s call; stopped. Send a message to "
+                     "continue.", json_get_str(json_last(json_get(msg, "content")), "name", "tool"));
+            return -1;
+        }
+        idle = progressed ? 0 : idle + 1;
         if (ntools == 0) {
             json_free(results);
             if (hit_limit && ++cutoffs <= 3) {
@@ -1215,9 +1335,6 @@ static int run_loop(agent_t *a)
             continue;
         }
     }
-    ui_info("[stopped after %d tool rounds; send a message to continue]",
-            a->cfg->max_turns);
-    return 0;
 }
 
 static int over_threshold(agent_t *a)
@@ -1342,6 +1459,18 @@ void agent_print_context(agent_t *a, int detailed)
         b[10] = 0;
         printf("%s[%s] context %s / %s (%d%%) - auto-compact at %d%%%s", col, b, used, lim,
                pct, a->cfg->compact_at, c_reset());
+        if (a->st_reqs) {
+            printf("%s | prefill %.1fs", a->last_full ? c_yellow() : c_dim(),
+                   (double)a->last_prefill_ms / 1000.0);
+            if (a->last_full) printf(" (%s)", a->last_prefix);
+            else if (a->last_lost)
+                printf("%s - CACHE LOST: the server recomputed the whole context (~%lld tok)",
+                       c_yellow(), a->last_in);
+            else if (a->last_prefix_pct >= 0) printf(", same prefix %.0f%%", a->last_prefix_pct);
+            if (a->last_total_ms > a->last_prefill_ms && a->last_out > 0)
+                printf(", %.0f tok/s", gen_rate(a->last_out, a->last_total_ms - a->last_prefill_ms));
+            printf("%s", c_reset());
+        }
         if (a->tp) {
             step_t *cur = tplan_current(a->tp);
             printf("%s | plan %d/%d%s%s%s", c_dim(), tplan_done_count(a->tp), a->tp->n,
@@ -1370,6 +1499,31 @@ void agent_print_context(agent_t *a, int detailed)
                t1, t2, t3, (unsigned long)json_count(a->messages));
         if (images) printf(", %d image%s", images, images > 1 ? "s" : "");
         printf(")\n");
+        if (a->st_reqs) {
+            printf("%sprefill:      last %.1fs, average %.1fs, max %.1fs (time to the first "
+                   "token)%s\n", a->last_full || a->last_lost ? c_yellow() : "",
+                   (double)a->last_prefill_ms / 1000.0,
+                   (double)a->st_prefill_ms / 1000.0 / (double)a->st_reqs,
+                   (double)a->st_max_prefill_ms / 1000.0,
+                   a->last_full || a->last_lost ? c_reset() : "");
+            if (a->st_rate > 0)
+                printf("              prefill speed up to %.0f tok/s (measured)\n", a->st_rate);
+            printf("generation:   last %.0f tok/s, average %.0f tok/s\n",
+                   gen_rate(a->last_out, a->last_total_ms - a->last_prefill_ms),
+                   gen_rate(a->st_out, a->st_gen_ms));
+            if (a->last_prefix_pct >= 0)
+                printf("prompt cache: last request same prefix %.1f%% - %s\n",
+                       a->last_prefix_pct, a->last_prefix);
+            else
+                printf("prompt cache: %s\n", a->last_prefix);
+            printf("              full prefills (system prompt or tools changed): %d of %lld "
+                   "requests\n", a->st_full, a->st_reqs);
+            printf("%s              server cache lost (prompt unchanged, yet recomputed): %d%s%s\n",
+                   a->st_lost ? c_yellow() : "", a->st_lost,
+                   a->st_lost ? " - model unloaded (OLLAMA_KEEP_ALIVE), another client, or "
+                                "the model cannot reuse its cache" : "",
+                   a->st_lost ? c_reset() : "");
+        }
         free(sys);
         free(status);
         free(tools);
@@ -1422,11 +1576,16 @@ int agent_user_turn(agent_t *a, const char *text)
 
 int agent_plan_continue(agent_t *a)
 {
-    int i, rc = 0;
+    int i, rc = 0, last_done = a->tp ? tplan_done_count(a->tp) : 0;
+    /* goal_max_turns counts continuation nudges without a finished step */
     for (i = 0; a->tp && tplan_is_open(a->tp) && !tplan_blocked(a->tp) &&
                 i < a->cfg->goal_max_turns; i++) {
         step_t *cur = tplan_current(a->tp);
         buf_t m;
+        if (tplan_done_count(a->tp) > last_done) {
+            last_done = tplan_done_count(a->tp);
+            i = 0;
+        }
         if (tc_interrupted) return LLM_EINTR;
         buf_init(&m);
         buf_printf(&m, "Continue executing the plan.");

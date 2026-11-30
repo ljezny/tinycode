@@ -28,6 +28,7 @@ typedef struct {
     int ever_flags;           /* special tools used so far (kept for history) */
     int tool_flags;           /* flags of the current tools array */
     char tool_groups[64];     /* tool groups of the current plan phase ("" = all) */
+    char listed_groups[64];   /* groups the tools array was built with (phase_tools=hide) */
     char groups_phase[96];    /* phase title the groups come from (for messages) */
     int tool_err;             /* the last tool round had an error (think=auto) */
     int think_step;           /* plan step the model last thought about (think=auto) */
@@ -37,6 +38,17 @@ typedef struct {
     double cost;              /* estimated USD */
     long long last_context;   /* tokens in the last request */
     int turns;                /* API requests made */
+    /* speed and prompt-cache statistics */
+    long long st_reqs, st_prefill_ms, st_gen_ms, st_out, st_max_prefill_ms;
+    int st_full;              /* requests that recomputed the whole prompt */
+    long long last_prefill_ms, last_total_ms, last_out;
+    double last_prefix_pct;   /* -1 = first request */
+    int last_full;
+    char last_prefix[200];
+    double st_rate;           /* best observed prefill speed, tokens/s */
+    int st_lost;              /* server recomputed a stable prompt (cache lost) */
+    int last_lost;
+    long long last_in;
 } agent_t;
 
 void agent_init(agent_t *a, config_t *cfg, int interactive, perm_readline_fn rl);

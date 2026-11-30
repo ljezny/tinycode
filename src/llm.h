@@ -30,7 +30,17 @@ typedef struct {
     usage_t usage;
     char error[1024];
     int http_status;
+    long long ttft_ms;        /* request sent -> first content (prefill + queue) */
+    long long total_ms;
+    char prefix[200];         /* where the request starts to differ from the previous one */
+    double prefix_pct;        /* % of the request identical to the previous one (-1: first) */
+    int full_prefill;         /* differs already in system prompt or tools */
 } llm_result;
+
+/* Describe where body b starts to differ from the previous body a (NULL = first).
+   Returns the same-prefix percentage (-1 for the first request); *full is set when
+   the system prompt or the tools differ (the whole prompt must be recomputed). */
+double llm_prefix_diff(const char *a, const char *b, char *out, size_t outlen, int *full);
 
 typedef struct {
     const char *system;
@@ -61,6 +71,7 @@ typedef struct {
     int finished;
     int looping;              /* repetition detected */
     size_t loop_checked;      /* acc length at the last repetition check */
+    long long t_first;        /* time of the first content event */
 } llm_stream;
 
 /* Does the tail of s repeat many times (degenerate generation)? */
