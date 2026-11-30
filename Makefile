@@ -18,12 +18,12 @@ BUILD   = build
 BIN     ?= tinycode
 
 SRC = src/main.c src/agent.c src/commands.c src/llm.c src/http.c src/net.c \
-      src/sse.c src/skills.c src/images.c src/inflate.c src/pdf.c src/taskplan.c src/repomap.c src/json.c src/buf.c src/compat.c src/config.c src/perm.c src/ui.c \
+      src/sse.c src/skills.c src/images.c src/inflate.c src/pdf.c src/taskplan.c src/repomap.c src/json.c src/buf.c src/compat.c src/config.c src/perm.c src/ui.c src/update.c src/setup.c \
       src/tls_common.c src/tools/tools.c src/tools/tool_fs.c \
       src/tools/tool_search.c src/tools/tool_bash.c src/tools/tool_web.c
-LIBSRC = $(filter-out src/main.c,$(SRC))
+LIBSRC = $(filter-out src/main.c src/setup.c,$(SRC))
 
-INC = -Isrc -Ivendor/linenoise
+INC = -Isrc -I$(BUILD) -Ivendor/linenoise
 TLSLIBS =
 TLSDEP =
 
@@ -51,7 +51,19 @@ LIBOBJ = $(patsubst %.c,$(BUILD)/$(TLS)/%.o,$(LIBSRC))
 BEARSSL_SRC = $(wildcard vendor/bearssl/src/*.c vendor/bearssl/src/*/*.c)
 BEARSSL_OBJ = $(patsubst vendor/bearssl/src/%.c,$(BUILD)/brssl/%.o,$(BEARSSL_SRC))
 
+# commit the binary is built from (update check); the installer passes it for tarballs
+GIT_COMMIT ?= $(shell test -e .git && git rev-parse HEAD 2>/dev/null)
+
 all: $(BIN)
+
+$(BUILD)/commit.h: FORCE
+	@mkdir -p $(BUILD)
+	@echo '#define TC_COMMIT "$(GIT_COMMIT)"' > $@.tmp; \
+	 if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+
+$(BUILD)/$(TLS)/src/update.o: $(BUILD)/commit.h
+
+FORCE:
 
 $(BIN): $(OBJ) $(TLSDEP)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJ) $(TLSLIBS)
@@ -102,4 +114,4 @@ clean:
 distclean:
 	rm -rf $(BUILD) tinycode tinycode-*
 
-.PHONY: all test test-live install clean distclean
+.PHONY: all test test-live install clean distclean FORCE

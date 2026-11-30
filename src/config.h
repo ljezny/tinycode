@@ -37,6 +37,7 @@ typedef struct {
     int phase_tools;       /* 0 off, 1 filter (enforce on call), 2 hide (also unlisted) */
     char step_context[8];  /* "auto", "keep", "fresh": reset context at plan step ends */
     int repo_map;          /* put a project map into the system prompt */
+    int update_check;      /* look for a newer tinycode on GitHub at start (daily) */
     int trust_prompt;      /* ask at start whether tinycode may work freely in the folder */
     int timeout_ms;        /* network idle timeout */
     char ca_file[1024];

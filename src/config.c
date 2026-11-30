@@ -53,6 +53,7 @@ void config_defaults(config_t *c)
     c->phase_tools = 1;
     c->repo_map = 1;
     c->trust_prompt = 1;
+    c->update_check = 1;
     tc_strlcpy(c->step_context, "auto", sizeof c->step_context);
     c->timeout_ms = 300000;
     tc_strlcpy(c->plans_dir, "plans", sizeof c->plans_dir);
@@ -152,6 +153,8 @@ int config_set(config_t *c, const char *key, const char *value)
         else if (!strcmp(value, "filter")) c->phase_tools = 1;
         else c->phase_tools = parse_bool(value);
 
+    } else if (strcmp(key, "update_check") == 0) {
+        c->update_check = parse_bool(value);
     } else if (strcmp(key, "trust_prompt") == 0) {
         c->trust_prompt = parse_bool(value);
     } else if (strcmp(key, "repo_map") == 0) {

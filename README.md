@@ -14,6 +14,34 @@ i na PowerPC iMacu G4 s Mac OS X 10.4/10.5.
   `/cost`, `/context`, `/trust`, `/init`, `/clear`, `/help`, `/exit`.
 - **TLS:** vendorovaný BearSSL (výchozí, TLS 1.2), volitelně OpenSSL, nebo bez TLS.
 
+## Instalace
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ljezny/tinycode/main/install.sh | sh
+```
+
+Instalátor stáhne zdrojáky z větve `main`, přeloží je (potřebuje `cc` a `make`;
+na macOS `xcode-select --install`) a nainstaluje `tinycode` do `/usr/local/bin`,
+pokud do něj smí zapisovat, jinak do `~/.local/bin`. CA bundle dá do
+`../share/tinycode/`. Proměnné: `TINYCODE_BIN_DIR` (kam), `TINYCODE_REF`
+(větev, tag nebo commit), `TINYCODE_TLS` (`bearssl`, `openssl`, `none`).
+
+Při první instalaci (když ještě není `~/.tinycode/config`) se rovnou spustí
+**`tinycode --setup`**. Ten najde Ollamu na tomhle počítači a zeptá se na další
+servery v síti. U každého nabídne modely a ty si vybereš. U lokální Ollamy, která
+model načte jen s malým kontextem (často 4096 tokenů), umí vytvořit variantu
+`<model>-32k`. Zeptá se taky na Claude API klíč a ověří ho. Config uloží
+s právy 600 a starý přejmenuje na `config.bak`. `--setup` jde kdykoli spustit znovu.
+
+**Aktualizace:** při startu interaktivní session se tinycode nejvýš jednou za den
+(timeout 3 s, výsledek v `~/.tinycode/update-check`) zeptá GitHubu, jestli má
+`main` commity, které tahle binárka nemá. Když ano, vypíše
+`update available: N new commits on main - run tinycode --update`. Sám nic neinstaluje.
+`tinycode --update` u binárky v git checkoutu udělá `git pull --ff-only && make`,
+jinak znovu spustí instalátor do stejného adresáře. Kontrolu vypne
+`update_check = 0` v configu nebo `TINYCODE_NO_UPDATE_CHECK=1`. Commit buildu
+ukáže `tinycode --version`.
+
 ## Sestavení
 
 ```sh

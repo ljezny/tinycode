@@ -7,6 +7,8 @@
 #include "http.h"
 #include "tls.h"
 #include "ui.h"
+#include "update.h"
+#include "setup.h"
 
 #include "linenoise.h"
 #include "tools/tools.h"
@@ -68,6 +70,8 @@ static void usage(void)
         "  --config FILE       config file (default ~/.tinycode/config)\n"
         "  --no-color          disable ANSI colors\n"
         "  --selftest-tls [URL] test HTTPS connectivity (default api.anthropic.com)\n"
+        "  --setup             find Ollama models, ask for a Claude API key, write the config\n"
+        "  --update            update tinycode (git pull + make, or the installer)\n"
         "  --version, -h\n",
         TC_VERSION);
 }
@@ -122,13 +126,16 @@ static void setup_workspace(agent_t *a, int ask)
         perm_set_workspace(&a->perm, cwd, 1);
     } else if (ask && a->cfg->trust_prompt && strcmp(cwd, "/") != 0 &&
                !(home && !strcmp(cwd, home))) {
-        char q[2300], *ans;
-        snprintf(q, sizeof q,
-                 "Let tinycode work autonomously in %s?\n"
-                 "  It may create, edit and delete files and run commands inside this folder\n"
-                 "  without asking; anything outside it (and sudo, git push, ssh...) is still\n"
-                 "  asked. [y]es / [a]lways for this folder / [N]o: ", cwd);
-        ans = prompt_line(q);
+        char *ans;
+        /* linenoise only gets the last, short line: it runs the terminal in raw
+           mode and treats the prompt as one line, so a multi-line prompt staircases
+           and a prompt wider than the terminal hangs its redraw */
+        printf("Let tinycode work autonomously in %s?\n"
+               "  It may create, edit and delete files and run commands inside this folder\n"
+               "  without asking; anything outside it (and sudo, git push, ssh...) is still\n"
+               "  asked.\n", cwd);
+        fflush(stdout);
+        ans = prompt_line("  [y]es / [a]lways for this folder / [N]o: ");
         if (ans && (ans[0] == 'a' || ans[0] == 'A')) {
             perm_trust_dir(cwd, 1);
             perm_set_workspace(&a->perm, cwd, 1);
@@ -164,6 +171,7 @@ static int repl(agent_t *a)
                c_reset(), c_dim(), p->model, p->name, p->base_url, ctx, c_reset());
         printf("%smode: %s - /help for commands, Ctrl-D to exit%s\n", c_dim(),
                a->perm.auto_mode ? "auto" : "ask", c_reset());
+        if (a->cfg->update_check) update_notify();
     }
     setup_workspace(a, tty);
     for (;;) {
@@ -226,7 +234,7 @@ int main(int argc, char **argv)
     agent_t agent;
     const char *prompt = NULL, *config_path = NULL, *profile = NULL, *model = NULL;
     const char *base_url = NULL, *mode = NULL, *selftest = NULL;
-    int max_turns = 0, color, i, rc = 0, do_selftest = 0;
+    int max_turns = 0, color, i, rc = 0, do_selftest = 0, do_setup = 0;
     char err[512];
     char *stdin_prompt = NULL;
 
@@ -282,8 +290,14 @@ int main(int argc, char **argv)
             http_close_all();
             return rc == 0 ? 0 : 1;
         } else if (!strcmp(a, "--version") || !strcmp(a, "-v")) {
-            printf("tinycode %s (tls: %s)\n", TC_VERSION, tls_backend());
+            const char *c = update_commit();
+            printf("tinycode %s%s%.7s%s (tls: %s)\n", TC_VERSION, c[0] ? " (" : "", c,
+                   c[0] ? ")" : "", tls_backend());
             return 0;
+        } else if (!strcmp(a, "--setup")) {
+            do_setup = 1;
+        } else if (!strcmp(a, "--update")) {
+            return update_run();
         } else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
             usage();
             return 0;
@@ -295,6 +309,12 @@ int main(int argc, char **argv)
 
     config_defaults(&cfg);
     if (!config_path) config_path = config_default_path();
+    if (do_setup) {
+        ui_init(color, 0, 1);
+        rc = setup_run(config_path);
+        http_close_all();
+        return rc;
+    }
     if (config_load(&cfg, config_path, err, sizeof err) < 0) {
         fprintf(stderr, "tinycode: %s\n", err);
         return 2;
