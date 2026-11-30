@@ -1,0 +1,7 @@
+/tinycode
+/tinycode-*
+/build/
+/build-*/
+*.o
+*.a
+*.dSYM/

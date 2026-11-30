@@ -1,0 +1,1188 @@
+/* agent.c - conversation state and the agent loop */
+#include "agent.h"
+#include "compat.h"
+#include "skills.h"
+#include "images.h"
+#include "http.h"
+#include "tools/tools.h"
+#include "ui.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+
+void agent_init(agent_t *a, config_t *cfg, int interactive, perm_readline_fn rl)
+{
+    memset(a, 0, sizeof *a);
+    a->cfg = cfg;
+    a->messages = json_array();
+    a->pending = json_array();
+    skills_reload();
+    a->tool_flags = -1;
+    agent_update_tools(a);
+    perm_init(&a->perm, strcmp(cfg->mode, "auto") == 0, interactive, rl);
+}
+
+void agent_free(agent_t *a)
+{
+    json_free(a->messages);
+    json_free(a->tools);
+    json_free(a->pending);
+    tplan_free(a->tp);
+    free(a->plan_task);
+    free(a->goal);
+    free(a->goal_summary);
+    memset(a, 0, sizeof *a);
+}
+
+void agent_clear(agent_t *a)
+{
+    json_free(a->messages);
+    a->messages = json_array();
+    a->last_context = 0;
+}
+
+void agent_update_tools(agent_t *a)
+{
+    int flags = a->ever_flags;
+    if (a->goal) flags |= TOOLS_GOAL;
+    if (a->plan_mode) flags |= TOOLS_PLAN | TOOLS_READONLY;
+    if (skills_count() > 0) flags |= TOOLS_SKILL;
+    if (a->tp) flags |= TOOLS_TASKS;
+    a->ever_flags |= flags & (TOOLS_GOAL | TOOLS_PLAN | TOOLS_SKILL | TOOLS_TASKS);
+    if (flags == a->tool_flags && a->tools) return;
+    json_free(a->tools);
+    a->tools = tools_json(flags);
+    a->tool_flags = flags;
+}
+
+void agent_set_plan_mode(agent_t *a, int on)
+{
+    if (on && !a->plan_mode) a->plan_path[0] = 0;
+    a->plan_mode = on ? 1 : 0;
+    agent_update_tools(a);
+}
+
+void plan_filename(const char *in, char *out, size_t outlen)
+{
+    const char *base = strrchr(in, '/');
+    size_t n = 0;
+    int dash = 0;
+    char stem[80];
+    base = base ? base + 1 : in;
+    for (; *base && n < 60; base++) {
+        char c = *base;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            if (dash && n) stem[n++] = '-';
+            stem[n++] = c;
+            dash = 0;
+        } else if (c == '.' && strcmp(base, ".md") == 0) {
+            break;
+        } else {
+            dash = 1;
+        }
+    }
+    stem[n] = 0;
+    if (n == 0) {
+        time_t now = time(NULL);
+        strftime(stem, sizeof stem, "plan-%Y%m%d-%H%M%S", localtime(&now));
+    }
+    snprintf(out, outlen, "%s.md", stem);
+}
+
+/* ---------------- system prompt ---------------- */
+
+static void append_file_section(buf_t *b, const char *title, const char *path)
+{
+    size_t len;
+    char *data = tc_read_file(path, &len);
+    if (!data) return;
+    if (len > 20000) {
+        data[20000] = 0;
+        len = 20000;
+    }
+    buf_printf(b, "\n<%s path=\"%s\">\n", title, path);
+    buf_append(b, data, len);
+    buf_printf(b, "\n</%s>\n", title);
+    free(data);
+}
+
+char *agent_system_prompt(agent_t *a)
+{
+    buf_t b;
+    char cwd[2048], date[32], gpath[1100];
+    struct utsname un;
+    time_t now = time(NULL);
+    const char *home = getenv("HOME");
+    profile_t *p = config_active(a->cfg);
+
+    buf_init(&b);
+    buf_puts(&b,
+        "You are tinycode, a small coding agent running in the user's terminal. "
+        "You help with software engineering tasks in the current working directory "
+        "by using the provided tools.\n\n"
+        "Guidelines:\n"
+        "- Be concise and direct. Output is shown in a plain terminal; keep Markdown light.\n"
+        "- Use tools to inspect the project; never invent file contents or command output.\n"
+        "- Read a file before editing it. Use edit_file for targeted changes "
+        "(old_string must match exactly); use write_file for new files.\n"
+        "- Prefer grep, glob, list_dir and read_file over shell commands for searching and reading.\n"
+        "- bash runs non-interactively with a timeout; never start interactive programs or "
+        "long-running servers in the foreground.\n"
+        "- After changing code, verify it (build, run tests) when possible.\n"
+        "- Keep your reasoning short. Never draft code or file contents in your reasoning or "
+        "reply - write them directly with write_file/edit_file. Write big files in parts "
+        "(write_file, then write_file with append=true).\n"
+        "- If a tool call is denied, do not retry it; ask the user what to do.\n"
+        "- When finished, reply with a short summary of what you did.\n");
+
+    if (!getcwd(cwd, sizeof cwd)) tc_strlcpy(cwd, ".", sizeof cwd);
+    if (uname(&un) != 0) {
+        tc_strlcpy(un.sysname, "unknown", sizeof un.sysname);
+        un.release[0] = un.machine[0] = 0;
+    }
+    strftime(date, sizeof date, "%Y-%m-%d", localtime(&now));
+    buf_printf(&b,
+               "\nEnvironment:\n- Working directory: %s\n- Platform: %s %s %s\n"
+               "- Date: %s\n- Model: %s (profile %s)\n",
+               cwd, un.sysname, un.release, un.machine, date, p->model, p->name);
+
+    if (home) {
+        snprintf(gpath, sizeof gpath, "%s/.tinycode/TINYCODE.md", home);
+        append_file_section(&b, "user_instructions", gpath);
+    }
+    append_file_section(&b, "project_instructions", "TINYCODE.md");
+
+    if (skills_count() > 0) {
+        int i;
+        buf_puts(&b, "\n<skills>\nAvailable skills (load one with the skill tool when the "
+                     "task matches its description):\n");
+        for (i = 0; i < skills_count(); i++)
+            buf_printf(&b, "- %s: %s\n", skills_at(i)->name, skills_at(i)->description);
+        buf_puts(&b, "</skills>\n");
+    }
+
+    if (a->plan_mode) {
+        const char *src;
+        char *tmpl = tplan_template(&src);
+        buf_puts(&b,
+            "\n<plan_mode>\nPLAN MODE is active. Do not modify files or run commands; only "
+            "read-only tools are available. Explore what you need, then create a structured "
+            "plan by calling the create_plan tool with a title, a short filename derived from "
+            "the task and an ordered list of steps. Every step has a phase key from the "
+            "template's phase list, a short title, a detail (how: files, commands) and "
+            "done_when (a concrete check). Steps are ordered by phase and every required "
+            "phase has at least one step. Plan template:\n<plan_template>\n");
+        buf_puts(&b, tmpl);
+        buf_puts(&b,
+            "</plan_template>\nThe user approves the plan in tinycode's approval prompt. "
+            "Never ask for approval in plain text and never assume approval yourself. If "
+            "the user approves in a message (\"yes\", \"ano\", \"ok\"), call create_plan "
+            "immediately.\n</plan_mode>\n");
+        free(tmpl);
+    } else if (a->tp && tplan_is_open(a->tp)) {
+        tplan_render_prompt(a->tp, &b);
+    }
+
+    if (a->goal && a->goal_state == GOAL_ACTIVE) {
+        buf_puts(&b, "\n<goal>\n");
+        buf_puts(&b, a->goal);
+        buf_puts(&b,
+            "\n</goal>\nYou are working autonomously toward this goal. Keep working "
+            "(using tools) until it is fully achieved and verified. Then call the "
+            "goal_status tool with status \"done\" and a summary. If you are truly "
+            "blocked and need the user, call goal_status with status \"blocked\".\n");
+    }
+    return buf_detach(&b);
+}
+
+/* ---------------- llm callbacks ---------------- */
+
+static void cb_text(void *ud, const char *s, size_t n)
+{
+    (void)ud;
+    ui_text(s, n);
+}
+
+static void cb_thinking(void *ud, const char *s, size_t n)
+{
+    (void)ud;
+    ui_thinking(s, n);
+}
+
+static void cb_notice(void *ud, const char *msg)
+{
+    (void)ud;
+    ui_info("%s", msg);
+}
+
+static const llm_cb CALLBACKS = {cb_text, cb_thinking, NULL, cb_notice};
+
+static void add_usage(agent_t *a, const usage_t *u)
+{
+    profile_t *p = config_active(a->cfg);
+    a->total.input += u->input;
+    a->total.output += u->output;
+    a->total.cache_read += u->cache_read;
+    a->total.cache_write += u->cache_write;
+    a->cost += (u->input * p->price_in + u->cache_write * p->price_in * 1.25 +
+                u->cache_read * p->price_in * 0.1 + u->output * p->price_out) / 1e6;
+    a->last_context = u->input + u->cache_read + u->cache_write + u->output;
+}
+
+/* ---------------- messages ---------------- */
+
+static void append_user_blocks(agent_t *a, json_value *blocks)
+{
+    json_value *last = json_last(a->messages);
+    if (last && strcmp(json_get_str(last, "role", ""), "user") == 0) {
+        json_value *content = json_get(last, "content");
+        json_value *b = blocks->u.kids.head;
+        while (b) {
+            json_value *n = b->next;
+            json_push(content, b);
+            b = n;
+        }
+        blocks->u.kids.head = blocks->u.kids.tail = NULL;
+        blocks->u.kids.count = 0;
+        json_free(blocks);
+        return;
+    }
+    last = json_object();
+    json_set(last, "role", json_string("user"));
+    json_set(last, "content", blocks);
+    json_push(a->messages, last);
+}
+
+static void append_user_text(agent_t *a, const char *text)
+{
+    json_value *blocks = json_array(), *t = json_object();
+    json_set(t, "type", json_string("text"));
+    json_set(t, "text", json_string(*text ? text : "(empty message)"));
+    json_push(blocks, t);
+    append_user_blocks(a, blocks);
+}
+
+/* User message from the person: pending + referenced images, then the text. */
+static void append_user_message(agent_t *a, const char *text)
+{
+    json_value *blocks = json_array(), *t, *b;
+    buf_t notes;
+    buf_init(&notes);
+    while ((b = a->pending->u.kids.head) != NULL) { /* move pending images */
+        a->pending->u.kids.head = b->next;
+        b->next = NULL;
+        json_push(blocks, b);
+    }
+    a->pending->u.kids.tail = NULL;
+    a->pending->u.kids.count = 0;
+    image_extract(text, blocks, &notes);
+    if (notes.len) {
+        notes.p[--notes.len] = 0;
+        ui_info("%s", notes.p);
+    }
+    buf_free(&notes);
+    t = json_object();
+    json_set(t, "type", json_string("text"));
+    json_set(t, "text", json_string(*text ? text : "(see attached image)"));
+    json_push(blocks, t);
+    append_user_blocks(a, blocks);
+}
+
+int agent_attach_image(agent_t *a, const char *path)
+{
+    char info[128], err[600];
+    char *p = tool_path(path);
+    json_value *blk = image_block_load(p, info, sizeof info, err, sizeof err);
+    if (!blk) {
+        ui_error("%s", err);
+        free(p);
+        return -1;
+    }
+    json_push(a->pending, blk);
+    ui_info("[image #%lu attached: %s (%s) - it is sent with your next message]",
+            (unsigned long)json_count(a->pending), p, info);
+    free(p);
+    return 0;
+}
+
+int agent_attach_clipboard(agent_t *a)
+{
+    char path[1024], err[256], info[128];
+    const char *dir = getenv("TMPDIR");
+    json_value *blk;
+    snprintf(path, sizeof path, "%s/tinycode-clipboard-%ld.png", dir && *dir ? dir : "/tmp",
+             (long)getpid());
+    if (image_from_clipboard(path, err, sizeof err) != 0) {
+        ui_error("%s (copy an image first, e.g. Cmd-Ctrl-Shift-4 for a screenshot)", err);
+        return -1;
+    }
+    blk = image_block_load(path, info, sizeof info, err, sizeof err);
+    unlink(path);
+    if (!blk) {
+        ui_error("%s", err);
+        return -1;
+    }
+    json_push(a->pending, blk);
+    ui_info("[clipboard image #%lu attached (%s) - it is sent with your next message]",
+            (unsigned long)json_count(a->pending), info);
+    return 0;
+}
+
+/* ---------------- tool execution ---------------- */
+
+static json_value *tool_result(const char *id, const char *text, int is_error)
+{
+    json_value *r = json_object();
+    json_set(r, "type", json_string("tool_result"));
+    json_set(r, "tool_use_id", json_string(id));
+    json_set(r, "content", json_string(*text ? text : "(no output)"));
+    if (is_error) json_set(r, "is_error", json_bool(1));
+    return r;
+}
+
+void agent_plan_show(agent_t *a, int detailed)
+{
+    buf_t b;
+    if (!a->tp) {
+        printf("no active plan (create one with /plan <task>, or /plan resume)\n");
+        return;
+    }
+    buf_init(&b);
+    tplan_render_term(a->tp, &b, detailed);
+    ui_newline();
+    fputs(b.p, a->perm.interactive ? stdout : stderr);
+    fflush(stdout);
+    buf_free(&b);
+}
+
+void agent_plan_changed(agent_t *a)
+{
+    if (a->tp) tplan_save(a->tp);
+    a->since_update = 0;
+}
+
+int agent_plan_load(agent_t *a, const char *path)
+{
+    char p[1100], err[512];
+    tplan_t *tp;
+    if (!path || !*path) {
+        if (tplan_latest(a->cfg->plans_dir, p, sizeof p) != 0) {
+            ui_error("no saved plans in %s/", a->cfg->plans_dir);
+            return -1;
+        }
+    } else {
+        tc_strlcpy(p, path, sizeof p);
+        if (!strstr(p, ".json") && !tc_file_exists(p)) {
+            char q[1100];
+            snprintf(q, sizeof q, "%s/%s.json", a->cfg->plans_dir, path);
+            tc_strlcpy(p, q, sizeof p);
+        }
+    }
+    tp = tplan_load(p, err, sizeof err);
+    if (!tp) {
+        ui_error("%s", err);
+        return -1;
+    }
+    tplan_free(a->tp);
+    a->tp = tp;
+    a->plan_done_shown = 0;
+    a->since_update = 0;
+    agent_set_plan_mode(a, 0);
+    agent_update_tools(a);
+    ui_info("[plan loaded from %s]", p);
+    agent_plan_show(a, 0);
+    return 0;
+}
+
+static json_value *run_create_plan(agent_t *a, const char *id, const json_value *input)
+{
+    char err[1024], name[160], msg[2400], jpath[1200];
+    const char *fname = json_get_str(input, "filename", "");
+    tplan_t *tp;
+    char *ans;
+    step_t *first;
+    size_t l;
+    int rc_plan;
+
+    if (!a->plan_mode) {
+        ui_tool_result("not in plan mode", 1);
+        return tool_result(id, "Plan mode is not active. Use update_step/add_step/edit_step "
+                               "to change the current plan.", 1);
+    }
+    tp = tplan_new();
+    {
+        phase_t phases[TPLAN_MAX_PHASES];
+        char *tmpl = tplan_template(NULL);
+        int np = tplan_parse_phases(tmpl, phases, TPLAN_MAX_PHASES);
+        free(tmpl);
+        rc_plan = tplan_from_input(tp, input, phases, np, err, sizeof err);
+    }
+    if (rc_plan != 0) {
+        tplan_free(tp);
+        ui_tool_result(err, 1);
+        return tool_result(id, err, 1);
+    }
+    tp->task = xstrdup(a->plan_task ? a->plan_task : "");
+    if (a->plan_path[0]) {
+        tc_strlcpy(jpath, a->plan_path, sizeof jpath); /* revision: same file */
+    } else {
+        int i;
+        const char *q;
+        int alnum = 0;
+        for (q = fname; *q && *q != '.'; q++)
+            if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))
+                alnum = 1;
+        plan_filename(alnum ? fname : tp->title, name, sizeof name);
+        l = strlen(name);
+        if (l > 3) name[l - 3] = 0; /* drop .md */
+        snprintf(jpath, sizeof jpath, "%s/%s.json", a->cfg->plans_dir, name);
+        for (i = 2; tc_file_exists(jpath) && i < 1000; i++)
+            snprintf(jpath, sizeof jpath, "%s/%s-%d.json", a->cfg->plans_dir, name, i);
+    }
+    tc_strlcpy(tp->path_json, jpath, sizeof tp->path_json);
+    tc_strlcpy(tp->path_md, jpath, sizeof tp->path_md);
+    l = strlen(tp->path_md);
+    strcpy(tp->path_md + l - 5, ".md");
+    if (tplan_save(tp) != 0) {
+        snprintf(err, sizeof err, "Error: cannot write %s", jpath);
+        tplan_free(tp);
+        ui_tool_result(err, 1);
+        return tool_result(id, err, 1);
+    }
+    tc_strlcpy(a->plan_path, jpath, sizeof a->plan_path);
+    {
+        buf_t b;
+        buf_init(&b);
+        tplan_render_term(tp, &b, 1);
+        ui_newline();
+        fputs(b.p, a->perm.interactive ? stdout : stderr);
+        buf_free(&b);
+    }
+    ui_info("[plan saved to %s and %s]", tp->path_json, tp->path_md);
+
+    if (!a->perm.interactive || !a->perm.readline) {
+        snprintf(msg, sizeof msg,
+                 "Plan saved to %s. Non-interactive session: it is not executed now (run "
+                 "/plan resume to execute it). Tell the user where the plan is and stop.",
+                 tp->path_md);
+        tplan_free(tp);
+        ui_tool_result(msg, 0);
+        return tool_result(id, msg, 0);
+    }
+    for (;;) {
+        ans = a->perm.readline("  Execute this plan? [y]es/[a]no / [n]o + feedback: ");
+        if (!ans || strchr("yYaAjJnN", ans[0]) || !strncmp(ans, "ok", 2)) break;
+        free(ans);
+    }
+    if (ans && ans[0] && (strchr("yYaAjJ", ans[0]) || !strncmp(ans, "ok", 2))) {
+        free(ans);
+        tplan_free(a->tp);
+        a->tp = tp;
+        a->plan_done_shown = 0;
+        a->since_update = 0;
+        agent_set_plan_mode(a, 0);
+        first = tplan_current(tp);
+        snprintf(msg, sizeof msg,
+                 "The user approved the plan (%s). Plan mode is off and all tools are "
+                 "available. Execute the plan step by step. Start now with step %d: %s. First "
+                 "call update_step with id %d and status in_progress.",
+                 tp->path_md, first ? first->id : 1, first ? first->title : "",
+                 first ? first->id : 1);
+        ui_tool_result("approved - executing", 0);
+        return tool_result(id, msg, 0);
+    }
+    free(ans);
+    tplan_free(tp);
+    ans = a->perm.readline("  Feedback (empty = stop here): ");
+    if (ans && *ans) {
+        snprintf(msg, sizeof msg,
+                 "The user did not approve the plan yet. Feedback: %s\nRevise the plan and "
+                 "call create_plan again with the complete revised plan.", ans);
+        ui_tool_result("revising", 0);
+    } else {
+        snprintf(msg, sizeof msg,
+                 "The user did not approve the plan and gave no feedback. Do not implement "
+                 "it. Briefly confirm that the plan is saved in %s and stop.", a->plan_path);
+        ui_tool_result("not approved", 0);
+    }
+    free(ans);
+    return tool_result(id, msg, 0);
+}
+
+static void next_step_hint(tplan_t *tp, buf_t *out)
+{
+    step_t *cur = tplan_current(tp);
+    if (!cur) {
+        buf_puts(out, " All steps are done or skipped - give the user a short final summary.");
+        return;
+    }
+    if (cur->status == STEP_ACTIVE)
+        buf_printf(out, " Current step %d: %s (done when: %s).", cur->id, cur->title,
+                   cur->done_when);
+    else
+        buf_printf(out, " Next: step %d: %s (done when: %s). Call update_step with id %d and "
+                        "status in_progress, then do it.", cur->id, cur->title,
+                   cur->done_when, cur->id);
+}
+
+static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
+                                 const json_value *in)
+{
+    char err[1024];
+    buf_t msg;
+    int sid = (int)json_get_num(in, "id", 0), rc;
+    json_value *res;
+    if (!a->tp) {
+        ui_tool_result("no active plan", 1);
+        return tool_result(id, "There is no active plan.", 1);
+    }
+    if (!strcmp(name, "update_step"))
+        rc = tplan_update(a->tp, sid, json_get_str(in, "status", ""), json_get_str(in, "note", ""),
+                          err, sizeof err);
+    else if (!strcmp(name, "add_step"))
+        rc = tplan_add(a->tp, (int)json_get_num(in, "after", 0), json_get_str(in, "title", ""),
+                       json_get_str(in, "detail", ""), json_get_str(in, "done_when", ""), err,
+                       sizeof err);
+    else
+        rc = tplan_edit(a->tp, sid, json_get_str(in, "title", NULL),
+                        json_get_str(in, "detail", NULL), json_get_str(in, "done_when", NULL),
+                        err, sizeof err);
+    if (rc < 0) {
+        ui_tool_result(err, 1);
+        return tool_result(id, err, 1);
+    }
+    agent_plan_changed(a);
+    agent_plan_show(a, 0);
+    buf_init(&msg);
+    if (!strcmp(name, "add_step")) buf_printf(&msg, "Added step %d.", rc);
+    else if (!strcmp(name, "edit_step")) buf_printf(&msg, "Step %d updated.", sid);
+    else buf_printf(&msg, "Step %d is now %s.", sid, json_get_str(in, "status", ""));
+    if (tplan_blocked(a->tp))
+        buf_puts(&msg, " The plan is blocked: explain to the user what you need and stop.");
+    else
+        next_step_hint(a->tp, &msg);
+    res = tool_result(id, msg.p, 0);
+    buf_free(&msg);
+    return res;
+}
+
+static json_value *run_tool(agent_t *a, const json_value *use)
+{
+    const char *id = json_get_str(use, "id", "");
+    const char *name = json_get_str(use, "name", "");
+    const json_value *input = json_get(use, "input");
+    const tool_def *t;
+    buf_t out, sum;
+    char reason[512];
+    int rc;
+    json_value *res;
+
+    buf_init(&sum);
+    if (json_get(input, "id") && json_get(input, "id")->type == JSON_NUMBER)
+        buf_printf(&sum, "%s(%d%s%s)", name, (int)json_get_num(input, "id", 0),
+                   json_get_str(input, "status", NULL) ? " -> " : "",
+                   json_get_str(input, "status", ""));
+    else
+        tool_summary(name, input, &sum);
+    ui_tool_call(buf_str(&sum));
+    buf_free(&sum);
+
+    if (strcmp(name, GOAL_TOOL_NAME) == 0) {
+        const char *st = json_get_str(input, "status", "");
+        const char *summary = json_get_str(input, "summary", "");
+        if (!a->goal || a->goal_state != GOAL_ACTIVE) {
+            ui_tool_result("no active goal", 1);
+            return tool_result(id, "There is no active goal.", 1);
+        }
+        if (strcmp(st, "done") != 0 && strcmp(st, "blocked") != 0) {
+            ui_tool_result("invalid status", 1);
+            return tool_result(id, "status must be \"done\" or \"blocked\".", 1);
+        }
+        a->goal_state = strcmp(st, "done") == 0 ? GOAL_DONE : GOAL_BLOCKED;
+        free(a->goal_summary);
+        a->goal_summary = xstrdup(summary);
+        ui_tool_result(summary, 0);
+        return tool_result(id, a->goal_state == GOAL_DONE
+                                   ? "Goal marked as done. Give the user a brief final summary."
+                                   : "Goal marked as blocked. Explain to the user what you need.",
+                           0);
+    }
+
+    if (strcmp(name, PLAN_TOOL_NAME) == 0) return run_create_plan(a, id, input);
+    if (!strcmp(name, "update_step") || !strcmp(name, "add_step") || !strcmp(name, "edit_step"))
+        return run_step_tool(a, name, id, input);
+    a->since_update++;
+
+    t = tool_find(name);
+    if (!t) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "Unknown tool '%s'.", name);
+        ui_tool_result(msg, 1);
+        return tool_result(id, msg, 1);
+    }
+    if (!input || input->type != JSON_OBJECT) {
+        ui_tool_result("invalid input", 1);
+        return tool_result(id, "Error: tool input must be a JSON object.", 1);
+    }
+    if (a->plan_mode && !t->readonly) {
+        const char *m = "Not allowed in plan mode: only read-only tools may be used. "
+                        "Finish the plan and call create_plan.";
+        ui_tool_result(m, 1);
+        return tool_result(id, m, 1);
+    }
+    if (strcmp(name, "read_file") == 0 && json_get_str(input, "path", NULL)) {
+        char *p = tool_path(json_get_str(input, "path", ""));
+        if (!tc_is_dir(p) && image_file_ok(p)) {
+            char info[128], err[600], txt[1400];
+            json_value *blk = image_block_load(p, info, sizeof info, err, sizeof err), *content;
+            free(p);
+            if (!blk) {
+                ui_tool_result(err, 1);
+                return tool_result(id, err, 1);
+            }
+            snprintf(txt, sizeof txt, "Image %s (%s)", json_get_str(input, "path", ""), info);
+            ui_tool_result(txt, 0);
+            res = tool_result(id, txt, 0);
+            content = json_array();
+            json_push(content, blk);
+            {
+                json_value *tb = json_object();
+                json_set(tb, "type", json_string("text"));
+                json_set(tb, "text", json_string(txt));
+                json_push(content, tb);
+            }
+            json_set(res, "content", content);
+            return res;
+        }
+        free(p);
+    }
+    if (!perm_check(&a->perm, name, t->readonly, input, reason, sizeof reason)) {
+        ui_tool_result(reason, 1);
+        return tool_result(id, reason, 1);
+    }
+    buf_init(&out);
+    rc = t->run(input, &out);
+    tool_truncate(&out, 100000);
+    {
+        size_t clean_len;
+        char *clean = utf8_sanitize(buf_str(&out), out.len, &clean_len);
+        ui_tool_result(clean, rc != 0);
+        res = tool_result(id, clean, rc != 0);
+        free(clean);
+    }
+    buf_free(&out);
+    return res;
+}
+
+/* ---------------- main loop ---------------- */
+
+static int over_threshold(agent_t *a);
+static void detect_context(agent_t *a, int loaded_retry);
+
+static int run_loop(agent_t *a)
+{
+    int turn, loops = 0, cutoffs = 0;
+    profile_t *p = config_active(a->cfg);
+    for (turn = 0; turn < a->cfg->max_turns; turn++) {
+        llm_request req;
+        llm_result res;
+        json_value *msg, *blk, *results;
+        char *system;
+        int rc, ntools = 0, interrupted = 0, hit_limit;
+
+        system = agent_system_prompt(a);
+        memset(&req, 0, sizeof req);
+        req.system = system;
+        req.tools = a->tools;
+        req.messages = a->messages;
+        rc = llm_send(p, &req, &CALLBACKS, a, &res, a->cfg->timeout_ms);
+        free(system);
+        ui_end_response();
+        a->turns++;
+        if (rc == LLM_EINTR) {
+            ui_info("[interrupted]");
+            llm_result_free(&res);
+            return LLM_EINTR;
+        }
+        if (rc == LLM_ELOOP) {
+            llm_result_free(&res);
+            if (++loops > 2) {
+                ui_error("the model keeps repeating itself; stopped. Try rephrasing, "
+                         "/clear, or another model.");
+                return -1;
+            }
+            ui_info("[the model got stuck repeating itself - stopped it and asked it to act]");
+            append_user_text(a, a->plan_mode
+                ? "Your previous response was cut off because you kept repeating the same "
+                  "reasoning. Stop deliberating. You are in plan mode: if the plan is ready "
+                  "or the user approved it, call create_plan right now with the complete "
+                  "plan; otherwise take the next concrete read-only step."
+                : "Your previous response was cut off because you kept repeating the same "
+                  "reasoning. Stop deliberating and take the next concrete action now "
+                  "(call a tool or give your final answer).");
+            turn--;
+            continue;
+        }
+        if (rc != 0) {
+            ui_error("%s", res.error);
+            llm_result_free(&res);
+            return -1;
+        }
+        add_usage(a, &res.usage);
+        if (p->detect_context && !p->context_set && strcmp(p->context_source, "server") != 0) {
+            p->detected_for[0] = 0;
+            detect_context(a, 1); /* the model is loaded now: /api/ps knows the size */
+        }
+        if (json_count(res.content) == 0) {
+            json_value *t = json_object();
+            json_set(t, "type", json_string("text"));
+            json_set(t, "text", json_string("(no response)"));
+            json_push(res.content, t);
+        }
+        msg = json_object();
+        json_set(msg, "role", json_string("assistant"));
+        json_set(msg, "content", res.content);
+        res.content = NULL;
+        json_push(a->messages, msg);
+
+        hit_limit = strcmp(res.stop_reason, "max_tokens") == 0;
+        if (hit_limit)
+            ui_info("[response cut off at the output limit (max_tokens %d)]",
+                    p->max_tokens ? p->max_tokens : 8192);
+
+        results = json_array();
+        for (blk = json_get(msg, "content")->u.kids.head; blk; blk = blk->next) {
+            if (strcmp(json_get_str(blk, "type", ""), "tool_use") != 0) continue;
+            ntools++;
+            if (json_get(blk, "__truncated")) {
+                const char *m =
+                    "This tool call was cut off by the output limit (max_tokens): its input "
+                    "was incomplete JSON, so it was NOT executed. Use smaller calls: write a "
+                    "big file in parts (write_file with the first part, then write_file with "
+                    "append=true for the rest) and keep reasoning short.";
+                json_remove(blk, "__truncated");
+                ui_tool_result("cut off by max_tokens - not executed", 1);
+                json_push(results, tool_result(json_get_str(blk, "id", ""), m, 1));
+                continue;
+            }
+            if (tc_interrupted || interrupted) {
+                interrupted = 1;
+                json_push(results, tool_result(json_get_str(blk, "id", ""),
+                                               "Interrupted by user before running.", 1));
+                continue;
+            }
+            json_push(results, run_tool(a, blk));
+            if (tc_interrupted) interrupted = 1;
+        }
+        if (ntools == 0) {
+            json_free(results);
+            if (hit_limit && ++cutoffs <= 3) {
+                ui_info("[asking the model to continue in smaller steps]");
+                append_user_text(a,
+                    "Your response was cut off by the output limit (max_tokens) before you "
+                    "called a tool, so nothing was saved. Do not write code or file contents "
+                    "in your reasoning or reply. Put code directly into write_file / edit_file; "
+                    "split big files into parts (write_file, then write_file with append=true). "
+                    "Continue now with the next tool call.");
+                continue;
+            }
+            return 0;
+        }
+        if (a->tp && tplan_is_open(a->tp) && !a->plan_mode && a->cfg->plan_remind > 0 &&
+            a->since_update >= a->cfg->plan_remind) {
+            step_t *cur = tplan_current(a->tp);
+            buf_t r;
+            json_value *tb = json_object();
+            buf_init(&r);
+            if (cur)
+                buf_printf(&r, "<reminder>You are on plan step %d: %s (done when: %s). If it "
+                               "is complete, call update_step with id %d, status done and the "
+                               "evidence in note. Otherwise keep working on it.</reminder>",
+                           cur->id, cur->title, cur->done_when, cur->id);
+            json_set(tb, "type", json_string("text"));
+            json_set(tb, "text", json_string(buf_str(&r)));
+            json_push(results, tb);
+            buf_free(&r);
+            a->since_update = 0;
+            ui_info("[reminded the model of step %d]", cur ? cur->id : 0);
+        }
+        append_user_blocks(a, results);
+        if (interrupted) {
+            ui_info("[interrupted]");
+            return LLM_EINTR;
+        }
+        if (over_threshold(a)) {
+            ui_info("[context %lld / %ld tokens reached %d%% - compacting before continuing]",
+                    a->last_context, p->context_limit, a->cfg->compact_at);
+            if (agent_compact(a, "The task is still in progress: describe exactly what remains "
+                                 "to be done so work can continue.") == 0)
+                append_user_text(a, "Continue the task from where you left off.");
+        }
+        if (a->goal_state == GOAL_DONE || a->goal_state == GOAL_BLOCKED) {
+            /* let the model write its final words, then stop */
+            continue;
+        }
+    }
+    ui_info("[stopped after %d tool rounds; send a message to continue]",
+            a->cfg->max_turns);
+    return 0;
+}
+
+static int over_threshold(agent_t *a)
+{
+    profile_t *p = config_active(a->cfg);
+    return p->context_limit > 0 &&
+           a->last_context * 100 >= (long long)p->context_limit * a->cfg->compact_at;
+}
+
+static void maybe_autocompact(agent_t *a)
+{
+    profile_t *p = config_active(a->cfg);
+    if (over_threshold(a) && json_count(a->messages) >= 2) {
+        ui_info("[context %lld / %ld tokens reached %d%% - compacting]", a->last_context,
+                p->context_limit, a->cfg->compact_at);
+        agent_compact(a, NULL);
+    }
+}
+
+static long long parse_num_after(const char *s, const char *key)
+{
+    const char *p = strstr(s, key);
+    if (!p) return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '"') p++;
+    return atoll(p);
+}
+
+void agent_detect_context(agent_t *a)
+{
+    detect_context(a, 0);
+}
+
+static void detect_context(agent_t *a, int loaded_retry)
+{
+    profile_t *p = config_active(a->cfg);
+    char url[700], err[256], perr[64];
+    const char *hdrs[] = {"Content-Type: application/json", NULL};
+    http_response resp;
+    json_value *j, *m;
+    long long n = 0;
+
+    if (p->context_set || !p->detect_context || strcmp(p->detected_for, p->model) == 0) return;
+    tc_strlcpy(p->detected_for, p->model, sizeof p->detected_for);
+
+    /* 1. a loaded model reports the context it actually runs with */
+    snprintf(url, sizeof url, "%s/api/ps", p->base_url);
+    http_response_init(&resp);
+    if (http_request("GET", url, hdrs, NULL, 0, NULL, NULL, &resp, 10000, err, sizeof err) == 0 &&
+        resp.status == 200 && (j = json_parse(buf_str(&resp.body), resp.body.len, perr, sizeof perr))) {
+        for (m = json_get(j, "models") ? json_get(j, "models")->u.kids.head : NULL; m; m = m->next)
+            if (strcmp(json_get_str(m, "name", ""), p->model) == 0 ||
+                strcmp(json_get_str(m, "model", ""), p->model) == 0)
+                n = (long long)json_get_num(m, "context_length", 0);
+        json_free(j);
+    }
+    http_response_free(&resp);
+
+    /* 2. otherwise num_ctx from the model parameters, then the model maximum */
+    if (n <= 0) {
+        buf_t req;
+        snprintf(url, sizeof url, "%s/api/show", p->base_url);
+        buf_init(&req);
+        buf_puts(&req, "{\"model\":");
+        json_write_string(&req, p->model, strlen(p->model));
+        buf_putc(&req, '}');
+        http_response_init(&resp);
+        if (http_request("POST", url, hdrs, req.p, req.len, NULL, NULL, &resp, 10000, err,
+                         sizeof err) == 0 && resp.status == 200 &&
+            (j = json_parse(buf_str(&resp.body), resp.body.len, perr, sizeof perr))) {
+            n = parse_num_after(json_get_str(j, "parameters", ""), "num_ctx");
+            if (n <= 0 && !loaded_retry) {
+                /* runtime size unknown until the model is loaded: keep the default and
+                   ask /api/ps again after the first response */
+                p->detected_for[0] = 0;
+                json_free(j);
+                http_response_free(&resp);
+                buf_free(&req);
+                return;
+            }
+            if (n <= 0) {
+                json_value *mi = json_get(j, "model_info"), *k;
+                for (k = mi ? mi->u.kids.head : NULL; k; k = k->next) {
+                    size_t kl = k->key ? strlen(k->key) : 0;
+                    if (kl >= 14 && strcmp(k->key + kl - 14, "context_length") == 0 &&
+                        k->type == JSON_NUMBER)
+                        n = (long long)k->u.n;
+                }
+            }
+            json_free(j);
+        }
+        http_response_free(&resp);
+        buf_free(&req);
+    }
+    if (n > 0) {
+        p->context_limit = (long)n;
+        tc_strlcpy(p->context_source, "server", sizeof p->context_source);
+    }
+}
+
+static void fmt_tokens(char *out, size_t n, long long t)
+{
+    if (t >= 1000000) snprintf(out, n, "%.1fM", t / 1e6);
+    else if (t >= 10000) snprintf(out, n, "%.0fk", t / 1e3);
+    else if (t >= 1000) snprintf(out, n, "%.1fk", t / 1e3);
+    else snprintf(out, n, "%lld", t);
+}
+
+void agent_print_context(agent_t *a, int detailed)
+{
+    profile_t *p = config_active(a->cfg);
+    char used[32], lim[32];
+    int pct = p->context_limit > 0 ? (int)(a->last_context * 100 / p->context_limit) : 0;
+    const char *col = pct >= a->cfg->compact_at ? c_red() : pct >= a->cfg->compact_at * 3 / 4
+                      ? c_yellow() : c_dim();
+    fmt_tokens(used, sizeof used, a->last_context);
+    fmt_tokens(lim, sizeof lim, p->context_limit);
+    if (!detailed) {
+        int i, bar = pct / 10;
+        char b[16];
+        for (i = 0; i < 10; i++) b[i] = i < bar ? '#' : '.';
+        b[10] = 0;
+        printf("%s[%s] context %s / %s (%d%%) - auto-compact at %d%%%s", col, b, used, lim,
+               pct, a->cfg->compact_at, c_reset());
+        if (a->tp) {
+            step_t *cur = tplan_current(a->tp);
+            printf("%s | plan %d/%d%s%s%s", c_dim(), tplan_done_count(a->tp), a->tp->n,
+                   cur ? ": " : " complete", cur ? cur->title : "", c_reset());
+        }
+        printf("\n");
+        return;
+    }
+    {
+        char *sys = agent_system_prompt(a), *tools = json_to_string(a->tools);
+        char *hist = json_to_string(a->messages);
+        char t1[32], t2[32], t3[32];
+        int images = 0;
+        const char *q = hist;
+        while ((q = strstr(q, "\"type\":\"image\"")) != NULL) { images++; q++; }
+        fmt_tokens(t1, sizeof t1, (long long)strlen(sys) / 4);
+        fmt_tokens(t2, sizeof t2, (long long)strlen(tools) / 4);
+        fmt_tokens(t3, sizeof t3, (long long)strlen(hist) / 4);
+        printf("model:        %s (profile %s)\n", p->model, p->name);
+        printf("context size: %s tokens (%s)\n", lim, p->context_source);
+        printf("%sused:         %s tokens (%d%%) in the last request%s\n", col, used, pct, c_reset());
+        printf("auto-compact: at %d%% (compact_at)\n", a->cfg->compact_at);
+        printf("estimate:     system prompt ~%s, tools ~%s, history ~%s (%lu messages",
+               t1, t2, t3, (unsigned long)json_count(a->messages));
+        if (images) printf(", %d image%s", images, images > 1 ? "s" : "");
+        printf(")\n");
+        free(sys);
+        free(tools);
+        free(hist);
+    }
+}
+
+static int is_approval(const char *text)
+{
+    static const char *const words[] = {
+        "ano", "jo", "yes", "y", "ok", "okay", "go", "a", "j", "schvaluji", "souhlas",
+        "souhlasim", "souhlas\xc3\xadm", "proved", "prove\xc4\x8f", "do it", "approve",
+        "approved", "lgtm", NULL};
+    char t[64];
+    size_t n = 0;
+    int i;
+    while (*text == ' ' || *text == '\t' || *text == '\n') text++;
+    while (*text && n < sizeof t - 1) {
+        char c = *text++;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        t[n++] = c;
+    }
+    while (n && strchr(" \t\n.!,", t[n - 1])) n--;
+    t[n] = 0;
+    for (i = 0; words[i]; i++)
+        if (strcmp(t, words[i]) == 0) return 1;
+    return 0;
+}
+
+int agent_user_turn(agent_t *a, const char *text)
+{
+    int rc;
+    tc_interrupted = 0;
+    agent_detect_context(a);
+    if (a->plan_mode && is_approval(text)) {
+        buf_t t;
+        buf_init(&t);
+        buf_printf(&t, "%s\n\n(The user approves. Call create_plan now with the complete "
+                       "plan - it saves the plan and switches to implementation.)", text);
+        append_user_message(a, t.p);
+        buf_free(&t);
+    } else {
+        append_user_message(a, text);
+    }
+    rc = run_loop(a);
+    if (rc == 0) maybe_autocompact(a);
+    if (rc == 0 && a->tp && !a->plan_mode) rc = agent_plan_continue(a);
+    return rc;
+}
+
+int agent_plan_continue(agent_t *a)
+{
+    int i, rc = 0;
+    for (i = 0; a->tp && tplan_is_open(a->tp) && !tplan_blocked(a->tp) &&
+                i < a->cfg->goal_max_turns; i++) {
+        step_t *cur = tplan_current(a->tp);
+        buf_t m;
+        if (tc_interrupted) return LLM_EINTR;
+        buf_init(&m);
+        buf_printf(&m, "Continue executing the plan.");
+        next_step_hint(a->tp, &m);
+        ui_info("[plan %d/%d: continuing with step %d]", tplan_done_count(a->tp), a->tp->n,
+                cur ? cur->id : 0);
+        append_user_text(a, m.p);
+        buf_free(&m);
+        rc = run_loop(a);
+        if (rc != 0) return rc;
+        maybe_autocompact(a);
+    }
+    if (a->tp && tplan_blocked(a->tp)) {
+        step_t *b = tplan_blocked(a->tp);
+        ui_info("[plan blocked at step %d: %s] - reply to help, then /plan resume", b->id,
+                b->note);
+    } else if (a->tp && tplan_is_open(a->tp)) {
+        ui_info("[plan: paused after %d continuation rounds - /plan resume to go on]",
+                a->cfg->goal_max_turns);
+    } else if (a->tp && !a->plan_done_shown) {
+        a->plan_done_shown = 1;
+        ui_info("[plan complete: %s (%s)]", a->tp->title, a->tp->path_md);
+    }
+    return rc;
+}
+
+void agent_goal_clear(agent_t *a)
+{
+    free(a->goal);
+    a->goal = NULL;
+    a->goal_state = GOAL_NONE;
+    if (a->tools) agent_update_tools(a);
+}
+
+int agent_goal(agent_t *a, const char *goal)
+{
+    int rc, i;
+    buf_t first;
+    agent_goal_clear(a);
+    a->goal = xstrdup(goal);
+    a->goal_state = GOAL_ACTIVE;
+    free(a->goal_summary);
+    a->goal_summary = NULL;
+    agent_update_tools(a);
+
+    buf_init(&first);
+    buf_printf(&first,
+               "New goal: %s\n\nWork on it autonomously until it is fully done and "
+               "verified, then call goal_status.", goal);
+    rc = agent_user_turn(a, first.p);
+    buf_free(&first);
+    for (i = 0; rc == 0 && a->goal_state == GOAL_ACTIVE && i < a->cfg->goal_max_turns; i++) {
+        ui_info("[goal: continuing (%d/%d)]", i + 1, a->cfg->goal_max_turns);
+        rc = agent_user_turn(a,
+            "Continue working toward the goal. If it is fully achieved and verified, call "
+            "goal_status with status \"done\". If you are blocked and need the user, call "
+            "goal_status with status \"blocked\".");
+    }
+    if (a->goal_state == GOAL_DONE) {
+        ui_info("[goal done] %s", a->goal_summary ? a->goal_summary : "");
+        agent_goal_clear(a);
+        return 0;
+    }
+    if (a->goal_state == GOAL_BLOCKED) {
+        ui_info("[goal blocked] %s", a->goal_summary ? a->goal_summary : "");
+        a->goal_state = GOAL_ACTIVE; /* resume with the user's next message */
+        return 0;
+    }
+    if (rc == 0) ui_info("[goal: stopped after %d continuation rounds; goal stays active]",
+                         a->cfg->goal_max_turns);
+    return rc;
+}
+
+int agent_compact(agent_t *a, const char *instructions)
+{
+    llm_request req;
+    llm_result res;
+    char *system;
+    buf_t prompt, summary;
+    json_value *blk, *msgs;
+    int rc;
+    profile_t *p = config_active(a->cfg);
+
+    if (json_count(a->messages) == 0) {
+        ui_info("nothing to compact");
+        return 0;
+    }
+    /* history must end with an assistant turn before we add the request */
+    msgs = json_clone(a->messages);
+    buf_init(&prompt);
+    buf_puts(&prompt,
+        "Summarize this conversation so it can be continued in a new session. Do not "
+        "call any tools. Include: the user's requests and intent, key decisions, files "
+        "read or changed (with paths), the current state of the work, errors and how "
+        "they were resolved, and the next steps. Be thorough but concise.");
+    if (instructions && *instructions) {
+        buf_puts(&prompt, "\nAdditional instructions: ");
+        buf_puts(&prompt, instructions);
+    }
+    {
+        agent_t tmp = *a;
+        tmp.messages = msgs;
+        append_user_text(&tmp, prompt.p);
+        msgs = tmp.messages;
+    }
+    buf_free(&prompt);
+
+    system = agent_system_prompt(a);
+    memset(&req, 0, sizeof req);
+    req.system = system;
+    req.tools = a->tools;
+    req.messages = msgs;
+    ui_info("[compacting conversation...]");
+    {
+        llm_cb quiet = {NULL, NULL, NULL, cb_notice};
+        rc = llm_send(p, &req, &quiet, a, &res, a->cfg->timeout_ms);
+    }
+    free(system);
+    json_free(msgs);
+    if (rc != 0) {
+        ui_error("compaction failed: %s", res.error);
+        llm_result_free(&res);
+        return -1;
+    }
+    add_usage(a, &res.usage);
+    buf_init(&summary);
+    for (blk = res.content ? res.content->u.kids.head : NULL; blk; blk = blk->next)
+        if (strcmp(json_get_str(blk, "type", ""), "text") == 0)
+            buf_puts(&summary, json_get_str(blk, "text", ""));
+    llm_result_free(&res);
+    if (summary.len == 0) {
+        ui_error("compaction failed: model returned no summary");
+        buf_free(&summary);
+        return -1;
+    }
+    agent_clear(a);
+    {
+        buf_t t;
+        buf_init(&t);
+        buf_puts(&t, "This session continues an earlier conversation. Summary of it:\n\n");
+        buf_append(&t, summary.p, summary.len);
+        append_user_text(a, t.p);
+        buf_free(&t);
+    }
+    a->last_context = 0;
+    ui_info("[conversation compacted: %lu chars of summary]", (unsigned long)summary.len);
+    buf_free(&summary);
+    return 0;
+}

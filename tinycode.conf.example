@@ -1,0 +1,14 @@
+# Copy to ~/.tinycode/config
+profile = ollama
+mode = ask
+max_turns = 50
+goal_max_turns = 30
+show_thinking = 1
+timeout = 300
+
+ollama.base_url = http://192.168.182.134:11434
+ollama.model = qwen3.6:35b-a3b-coding-nvfp4
+# ollama.context_limit = 32768   # default: detected from the Ollama server
+
+anthropic.model = claude-sonnet-5-5
+# anthropic.api_key = sk-ant-...   (or set ANTHROPIC_API_KEY)

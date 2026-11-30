@@ -1,0 +1,77 @@
+/* agent.h - conversation state and the agent loop */
+#ifndef TC_AGENT_H
+#define TC_AGENT_H
+
+#include "config.h"
+#include "json.h"
+#include "llm.h"
+#include "perm.h"
+#include "taskplan.h"
+
+enum { GOAL_NONE, GOAL_ACTIVE, GOAL_DONE, GOAL_BLOCKED };
+
+typedef struct {
+    config_t *cfg;
+    json_value *messages;     /* conversation history */
+    json_value *tools;        /* tool definitions sent to the API */
+    perm_t perm;
+    char *goal;               /* active goal text or NULL */
+    int goal_state;
+    char *goal_summary;
+    int plan_mode;            /* read-only planning mode */
+    char plan_path[1024];     /* plan file (.json) written in this planning round */
+    char *plan_task;          /* the request given to /plan */
+    tplan_t *tp;              /* active structured plan (executing) */
+    int since_update;         /* tool calls since the last plan update */
+    int plan_done_shown;
+    int ever_flags;           /* special tools used so far (kept for history) */
+    int tool_flags;           /* flags of the current tools array */
+    json_value *pending;      /* image blocks attached to the next message */
+    usage_t total;            /* session totals */
+    double cost;              /* estimated USD */
+    long long last_context;   /* tokens in the last request */
+    int turns;                /* API requests made */
+} agent_t;
+
+void agent_init(agent_t *a, config_t *cfg, int interactive, perm_readline_fn rl);
+void agent_free(agent_t *a);
+void agent_clear(agent_t *a);
+/* Build the system prompt (caller frees). */
+char *agent_system_prompt(agent_t *a);
+/* Send a user message and run tools until the model stops.
+   Returns 0 ok, LLM_EINTR if interrupted, -1 on error. */
+int agent_user_turn(agent_t *a, const char *text);
+/* Set a goal and work on it autonomously until done/blocked/limit. */
+int agent_goal(agent_t *a, const char *goal);
+void agent_goal_clear(agent_t *a);
+/* Enter/leave plan mode (read-only tools + exit_plan_mode). */
+void agent_set_plan_mode(agent_t *a, int on);
+/* Rebuild the tools array if goal/plan/skills state changed. */
+void agent_update_tools(agent_t *a);
+/* Turn a model-proposed name into a safe file name ending in .md. */
+void plan_filename(const char *in, char *out, size_t outlen);
+
+/* Attach an image file to the next user message. 0 ok, -1 error (printed). */
+int agent_attach_image(agent_t *a, const char *path);
+/* Attach the clipboard image to the next user message. */
+int agent_attach_clipboard(agent_t *a);
+
+/* Load a saved plan (path or "" = latest in plans_dir) and make it active. */
+int agent_plan_load(agent_t *a, const char *path);
+/* Print the active plan checklist. */
+void agent_plan_show(agent_t *a, int detailed);
+/* Save the active plan after a manual change. */
+void agent_plan_changed(agent_t *a);
+/* Keep working until the active plan has no open steps. */
+int agent_plan_continue(agent_t *a);
+
+/* Ask an Ollama server for the real context length of the active model
+   (unless context_limit is set in the config). Cached per model. */
+void agent_detect_context(agent_t *a);
+/* Print "context: used / limit (pct%)". */
+void agent_print_context(agent_t *a, int detailed);
+
+/* Summarize the conversation and replace history with the summary. */
+int agent_compact(agent_t *a, const char *instructions);
+
+#endif
