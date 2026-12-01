@@ -71,7 +71,7 @@ typedef struct {
     char review_phase[32];
     json_value *snapshot;  /* open steps when the checkpoint started (for the diff) */
     char *notes;           /* plan_note entries written by the model */
-    char type[32];         /* plan type (feature, bugfix, research, refactor, custom) */
+    char type[32];         /* plan type (feature, bugfix, research, refactor, task, custom) */
     char repro[200];       /* reproduction command (bugfix), as logged in the journal */
     req_t reqs[TPLAN_MAX_REQS];
     int nreq;
@@ -161,7 +161,7 @@ void tplan_render_prompt(tplan_t *tp, buf_t *out);
 char *tplan_template(const char **src);
 const char *tplan_default_template(void);
 
-/* Plan types. Built-in: feature, bugfix, research, refactor; more from
+/* Plan types. Built-in: feature, bugfix, research, refactor, task; more from
    ~/.tinycode/plan-templates/<type>.md or .tinycode/plan-templates/<type>.md. */
 /* Canonical type for a name or alias ("bug" -> "bugfix"); NULL if unknown. */
 const char *tplan_type_name(const char *alias);

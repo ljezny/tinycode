@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static const char *DEFAULT_TEMPLATE =
     "# Plan template (SDLC, iterative)\n"
@@ -153,6 +154,35 @@ static const char *REFACTOR_TEMPLATE =
     "- review: Code review - read the changed files: behaviour unchanged, no leftovers, names\n"
     "  consistent. (readcode) (tools: read, write, bash)\n";
 
+static const char *TASK_TEMPLATE =
+    "# Plan template: task\n"
+    "\n"
+    "A concrete operational task, not development: build and run the app, commit and push,\n"
+    "install or update something, deploy, configure, run a script or a migration. No\n"
+    "requirements, design or iterations - just a few concrete steps (usually 2-6 in total).\n"
+    "Flags: `(run)` the phase needs a command that succeeds (exit 0).\n"
+    "\n"
+    "## Phases\n"
+    "- check: Preconditions - find out what the task depends on before acting: how the\n"
+    "  project is built and run (Makefile, README, package.json...), the tools it needs,\n"
+    "  the current state (e.g. git status, branch and remote before a push). (tools: read,\n"
+    "  bash, web)\n"
+    "- do: Do it - carry out the task, one concrete command or small change per step. If\n"
+    "  something fails, fix it only when the fix is small and clearly part of the task;\n"
+    "  otherwise stop and report what failed. (tools: read, write, bash, web)\n"
+    "- confirm: Confirm - show that the result really happened: the program starts and\n"
+    "  prints what it should, git status / git log shows the push, the service answers.\n"
+    "  (run) (tools: read, bash)\n"
+    "\n"
+    "## Rules\n"
+    "- Steps name the exact commands they will run.\n"
+    "- Actions that are hard to undo or leave the machine (push, deploy, delete, publish)\n"
+    "  are spelled out in the step detail: what, where, which branch or target.\n"
+    "- A program that keeps running (server, GUI, watcher) must not block: run it with a\n"
+    "  time limit or in the background, check its output, then stop it.\n"
+    "- If the task turns out to be a real bug fix or new feature, say so in 'questions'\n"
+    "  and suggest that plan type instead.\n";
+
 typedef struct {
     const char *name;
     const char *aliases;   /* space separated */
@@ -172,6 +202,9 @@ static const builtin_type TYPES[] = {
     {"refactor", "refactor refactoring refaktor cleanup", "restructure code without changing "
      "behaviour: tests pass before, small steps, tests pass after every step",
      &REFACTOR_TEMPLATE},
+    {"task", "task ukol úkol chore ops", "a concrete operational task, not development "
+     "(build and run, commit/push, install, deploy, configure, run a script): check "
+     "preconditions, do it in a few steps, confirm the result", &TASK_TEMPLATE},
 };
 #define NTYPES ((int)(sizeof TYPES / sizeof TYPES[0]))
 
@@ -1578,7 +1611,10 @@ int tplan_revise(tplan_t *tp, const json_value *in, char *err, size_t errlen)
         for (i = 0; i < na; i++)
             if (strcmp(add[i].phase, tp->phases[k].key) == 0) found = 1;
         if (!found) {
-            snprintf(err, errlen, "The revised plan has no step for the required phase \"%s\".",
+            snprintf(err, errlen, "The revised plan has no step for the required phase \"%s\" "
+                     "(%s). Every required phase keeps at least one step: add one to 'steps', "
+                     "e.g. {\"phase\":\"%s\",\"title\":\"...\",\"done_when\":\"...\"}, "
+                     "in phase order.", tp->phases[k].key, tp->phases[k].title,
                      tp->phases[k].key);
             goto done;
         }
@@ -1815,10 +1851,16 @@ static int done_check(tplan_t *tp, const step_t *s, char *err, size_t errlen)
             buf_init(&miss);
             if (text) doc_missing(text, tp->phases[pi].sections, &miss);
             if (!text || strlen(text) < 80 || miss.len) {
+                char cwd[1024], full[2200];
+                if (path[0] != '/' && getcwd(cwd, sizeof cwd))
+                    snprintf(full, sizeof full, "%s/%s", cwd, path);
+                else
+                    tc_strlcpy(full, path, sizeof full);
                 snprintf(err, errlen, "The %s phase ends with this step, so write its document "
-                         "first: %s (write_file) with the sections %s%s%s. Put your findings "
-                         "and decisions there - it is kept for the rest of the work.",
-                         tp->phases[pi].title, path, tp->phases[pi].sections,
+                         "first: exactly %s (write_file, full path %s) with the sections "
+                         "%s%s%s. Put your findings and decisions there - it is kept for the rest "
+                         "of the work.",
+                         tp->phases[pi].title, path, full, tp->phases[pi].sections,
                          miss.len ? ". Missing: " : (text ? ". It is too short" : ""),
                          miss.len ? miss.p : "");
                 free(text);

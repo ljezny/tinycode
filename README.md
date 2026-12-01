@@ -247,6 +247,7 @@ odcházejí na externí služby; vypnout jde přes `web_tools = off`. Pro laděn
 `tinycode --run-tool github_search_repos '{"query":"readline"}'`.
 
 **Typy plánů:** `/plan bug …`, `/plan research …`, `/plan refactor …`, `/plan feature …`,
+`/plan task …`,
 nebo jen `/plan …` a model si typ zvolí sám (`choose_plan_type`; typ uvidíš u schválení).
 `/plan types` vypíše typy, `/plan template <typ>` vytvoří upravitelnou kopii v
 `~/.tinycode/plan-templates/<typ>.md` (projekt: `.tinycode/plan-templates/`). Vlastní typ =
@@ -258,6 +259,7 @@ nový soubor v té složce.
 | **bugfix** | prostředí → **reprodukce** → **příčina + všechny výskyty** → oprava → ověření → regresní test → review | reprodukční příkaz musí **selhat**; po opravě musí **ten samý** příkaz projít + testy; dokumenty `bug.md`, `rootcause.md` (Root cause, All occurrences, Fix strategy); review přečte všechny změněné soubory |
 | **research** | rozsah → zdroje → analýza → report → ověření | otázky Q1… jako požadavky; každá odpověď musí mít zdroj (URL nebo repo/cesta); výsledek `research/<plán>/REPORT.md` + stažené soubory v `research/<plán>/sources/` (nástroj `download`) |
 | **refactor** | prostředí → **baseline** (testy projdou před změnou) → analýza → iterace (změna, build, **celé** testy, review) → ověření | baseline i každá iterace musí projít testy; chování se nemění |
+| **task** | předpoklady → provedení → **potvrzení výsledku** | pro provozní úkoly (zkompiluj a spusť, commit + push, instalace, deploy, skript); bez požadavků a iterací, jen pár kroků; potvrzení musí mít úspěšný příkaz (exit 0) |
 
 Příznaky ve šablonách: `(run)` příkaz musí projít, `(run-fail)` příkaz musí selhat (stane se
 reprodukcí), `(repro)` reprodukce musí projít, `(readcode)` přečíst změněné soubory,

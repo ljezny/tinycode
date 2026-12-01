@@ -197,7 +197,7 @@ static const char *TYPE_DESC =
 static const char *TYPE_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"type\":{\"type\":\"string\",\"description\":\"One of the plan types listed in the "
-    "instructions, e.g. feature, bugfix, research, refactor\"},"
+    "instructions, e.g. feature, bugfix, research, refactor, task\"},"
     "\"reason\":{\"type\":\"string\",\"description\":\"Why this type fits\"}"
     "},\"required\":[\"type\"]}";
 static const char *UPD_DESC =

@@ -352,6 +352,16 @@ int command_run(agent_t *a, const char *line)
                     while (*rest == ' ') rest++;
                 }
             }
+            if (a->tp && tplan_is_open(a->tp)) {
+                char slug[300];
+                const char *b = strrchr(a->tp->path_json, '/');
+                size_t l;
+                tc_strlcpy(slug, b ? b + 1 : a->tp->path_json, sizeof slug);
+                l = strlen(slug);
+                if (l > 5 && !strcmp(slug + l - 5, ".json")) slug[l - 5] = 0;
+                printf("previous plan \"%s\" (%d/%d) set aside - /plan resume %s continues it\n",
+                       a->tp->title, tplan_done_count(a->tp), a->tp->n, slug);
+            }
             free(a->plan_task);
             a->plan_task = xstrdup(rest);
             agent_set_plan_mode(a, 1);

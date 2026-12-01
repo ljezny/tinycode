@@ -144,6 +144,7 @@ char *agent_system_prompt(agent_t *a)
 {
     buf_t b;
     char cwd[2048], date[32], gpath[1100];
+    const char *web_note;
     struct utsname un;
     time_t now = time(NULL);
     const char *home = getenv("HOME");
@@ -230,11 +231,16 @@ char *agent_system_prompt(agent_t *a)
         buf_puts(&b, "</skills>\n");
     }
 
+    /* small models read "do not run commands" as "no network" too: say it explicitly */
+    web_note = a->cfg->web_tools
+        ? " Web research is allowed and encouraged while preparing the plan: use web_search, "
+          "web_fetch and the github_* tools for documentation, APIs, versions and examples."
+        : "";
     if (a->plan_mode && !a->plan_type[0]) {
-        buf_puts(&b,
+        buf_printf(&b,
             "\n<plan_mode>\nPLAN MODE is active. Do not modify files or run commands; only "
-            "read-only tools are available. First decide what kind of work the request is and "
-            "call choose_plan_type with the best fitting type:\n");
+            "read-only tools are available.%s First decide what kind of work the request is "
+            "and call choose_plan_type with the best fitting type:\n", web_note);
         tplan_types_catalogue(&b);
         buf_puts(&b, "Its template then appears here and you create the plan with "
                      "create_plan.\n</plan_mode>\n");
@@ -243,7 +249,7 @@ char *agent_system_prompt(agent_t *a)
         char *tmpl = tplan_template_for(a->plan_type, &src);
         buf_printf(&b,
             "\n<plan_mode>\nPLAN MODE is active (plan type: %s). Do not modify files or run "
-            "commands; only read-only tools are available. Explore what you need, then create "
+            "commands; only read-only tools are available.%s Explore what you need, then create "
             "a structured plan by calling create_plan with a title, a short filename derived "
             "from the task, the requirements (id, text, testable acceptance criterion) if the "
             "template uses them, the steps of the non-iterative phases (each with a phase key "
@@ -251,7 +257,7 @@ char *agent_system_prompt(agent_t *a)
             "has an iterative phase, the iterations (title, covers = requirement ids, detail, "
             "test). If something essential is unclear, put it into 'questions' - the user "
             "answers before planning continues. If the type does not fit after all, call "
-            "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type);
+            "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type, web_note);
         buf_puts(&b, tmpl ? tmpl : "");
         buf_puts(&b,
             "</plan_template>\nThe user approves the plan in tinycode's approval prompt. "
@@ -733,6 +739,40 @@ static json_value *run_confirm_plan(agent_t *a, const char *id, const json_value
     return res;
 }
 
+/* Does a write go to the plan's own .json/.md (by file name, any directory)? */
+static int plan_file_target(const tplan_t *tp, const char *path)
+{
+    const char *files[2], *b = strrchr(path, '/');
+    int i;
+    b = b ? b + 1 : path;
+    if (!*b) return 0;
+    files[0] = tp->path_json;
+    files[1] = tp->path_md;
+    for (i = 0; i < 2; i++) {
+        const char *f = strrchr(files[i], '/');
+        f = f ? f + 1 : files[i];
+        if (*f && !strcmp(f, b)) return 1;
+    }
+    return 0;
+}
+
+/* After revise_plan: list the remaining steps so the model sees exactly what is left. */
+static void revise_summary(const tplan_t *tp, buf_t *m)
+{
+    int i, kept_iter = 0;
+    buf_puts(m, " Remaining steps now:");
+    for (i = 0; i < tp->n; i++) {
+        const step_t *st = &tp->steps[i];
+        if (st->status != STEP_PENDING && st->status != STEP_ACTIVE) continue;
+        buf_printf(m, "\n- %d [%s] %s", st->id, st->phase, st->title);
+        if (st->iter) kept_iter = 1;
+    }
+    if (kept_iter)
+        buf_puts(m, "\nPending iteration steps stay unless you pass 'iterations'; skip "
+                    "unneeded steps with update_step status skipped.");
+    buf_puts(m, "\nDone and skipped steps are kept as history - do not add them again.");
+}
+
 static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
                                  const json_value *in)
 {
@@ -792,7 +832,10 @@ static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
     buf_init(&msg);
     if (!strcmp(name, "add_step")) buf_printf(&msg, "Added step %d.", rc);
     else if (!strcmp(name, "edit_step")) buf_printf(&msg, "Step %d updated.", sid);
-    else if (!strcmp(name, "revise_plan")) buf_puts(&msg, "Remaining steps replaced.");
+    else if (!strcmp(name, "revise_plan")) {
+        buf_puts(&msg, "Remaining steps replaced.");
+        revise_summary(a->tp, &msg);
+    }
     else buf_printf(&msg, "Step %d is now %s.", sid, json_get_str(in, "status", ""));
     if (tplan_blocked(a->tp))
         buf_puts(&msg, " The plan is blocked: explain to the user what you need and stop.");
@@ -911,8 +954,16 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     if (strcmp(name, PLAN_TOOL_NAME) == 0) return run_create_plan(a, id, input);
     if (!strcmp(name, "update_step") || !strcmp(name, "add_step") || !strcmp(name, "edit_step") ||
         !strcmp(name, "revise_plan") || !strcmp(name, "confirm_plan") ||
-        !strcmp(name, "plan_note") || !strcmp(name, "verify_requirement"))
+        !strcmp(name, "plan_note") || !strcmp(name, "verify_requirement")) {
+        if (a->plan_mode) { /* a new plan is being prepared; the old one is set aside */
+            const char *m = "Plan mode: you are preparing a NEW plan for the latest request. "
+                            "The previous plan is set aside and cannot be changed now. Explore "
+                            "with read-only tools, then call create_plan for the new task.";
+            ui_tool_result("not available in plan mode", 1);
+            return tool_result(id, m, 1);
+        }
         return run_step_tool(a, name, id, input);
+    }
     a->since_update++;
 
     t = tool_find(name);
@@ -935,9 +986,18 @@ static json_value *run_tool(agent_t *a, const json_value *use)
         return tool_result(id, m, 1);
     }
     if (a->plan_mode && !t->readonly) {
-        const char *m = "Not allowed in plan mode: only read-only tools may be used. "
-                        "Finish the plan and call create_plan.";
+        const char *m = "Not allowed in plan mode: only read-only tools may be used. Put "
+                        "this action into a step of the plan instead - it runs after the user "
+                        "approves the plan. (For running, building, git or other operational "
+                        "work choose plan type task.) Then call create_plan.";
         ui_tool_result(m, 1);
+        return tool_result(id, m, 1);
+    }
+    if (a->tp && (!strcmp(name, "write_file") || !strcmp(name, "edit_file")) &&
+        plan_file_target(a->tp, json_get_str(input, "path", ""))) {
+        const char *m = "This file is generated by tinycode from the plan; editing it does not "
+                        "change the plan. Use update_step, edit_step, add_step or revise_plan.";
+        ui_tool_result("generated plan file", 1);
         return tool_result(id, m, 1);
     }
     if (strcmp(name, "read_file") == 0 && json_get_str(input, "path", NULL)) {
