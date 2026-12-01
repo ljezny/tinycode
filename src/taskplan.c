@@ -35,12 +35,15 @@ static const char *DEFAULT_TEMPLATE =
     "- design: Solution design - files, modules, data structures and interfaces, and which\n"
     "  requirement each part covers. (review) (doc design: Structure; Files; Interfaces;\n"
     "  Requirements coverage)\n"
-    "- iterations: Iterations - one iteration per requirement or small group of\n"
-    "  requirements; each ends in a working, tested and reviewed state. (iterative)\n"
+    "- iterations: Iterations - every iteration becomes 4 steps (implement, build, test,\n"
+    "  review), so keep them few: a small change (one or two files) is ONE iteration that\n"
+    "  covers all requirements. Split only larger work; each iteration ends in a working,\n"
+    "  tested and reviewed state. (iterative)\n"
     "- verification: Verification - check every requirement against its acceptance\n"
     "  criterion. (verify) (tools: read, write, bash)\n"
-    "- deployment?: Deployment - release build, installation or packaging, commit. Only\n"
-    "  when the task asks for it. (tools: read, write, bash)\n"
+    "- deployment?: Deployment - release build, installation or packaging, commit, or\n"
+    "  building and running the finished app. Only when the task asks for it; never as an\n"
+    "  iteration. (tools: read, write, bash)\n"
     "- docs?: Documentation - README / usage notes and a short handover summary.\n"
     "  (tools: read, write, bash)\n"
     "\n"
@@ -871,6 +874,67 @@ static void default_stages(tplan_t *tp)
     tplan_set_stages(tp, st, n);
 }
 
+/* All structural problems of a create_plan input at once (small models otherwise need one
+   round trip per problem). Returns the number of problems; the detailed checks follow. */
+static int plan_problems(const tplan_t *tp, const json_value *in, int sdlc, int verify,
+                         buf_t *out)
+{
+    const json_value *steps = json_get(in, "steps"), *iters = json_get(in, "iterations");
+    const json_value *reqs = json_get(in, "requirements"), *s;
+    int n = 0, k, i;
+    if (!*json_get_str(in, "title", "")) {
+        buf_puts(out, "\n- Missing 'title': give the plan a short title.");
+        n++;
+    }
+    if ((sdlc || verify) && (!reqs || reqs->type != JSON_ARRAY || json_count(reqs) == 0)) {
+        buf_puts(out, "\n- Missing 'requirements': each {\"id\":\"R1\", \"text\", "
+                      "\"acceptance\": how to check it}.");
+        n++;
+    }
+    if (sdlc && (!iters || iters->type != JSON_ARRAY || json_count(iters) == 0)) {
+        buf_puts(out, "\n- Missing 'iterations': each {\"title\", \"covers\": [requirement "
+                      "ids], \"detail\", \"test\"}.");
+        n++;
+    }
+    if (sdlc && iters && iters->type == JSON_ARRAY) {
+        for (i = 1, s = iters->u.kids.head; s; s = s->next, i++)
+            if (s->type != JSON_OBJECT || !*json_get_str(s, "title", "")) {
+                buf_printf(out, "\n- Iteration %d has no title.", i);
+                n++;
+            }
+    }
+    if (tp->nphases && steps && steps->type == JSON_ARRAY) {
+        for (i = 1, s = steps->u.kids.head; s; s = s->next, i++) {
+            const char *ph = s->type == JSON_OBJECT ? json_get_str(s, "phase", "") : "";
+            int pi = phase_index((tplan_t *)tp, ph);
+            if (pi < 0) {
+                buf_printf(out, "\n- Step %d has %s phase \"%s\".", i,
+                           *ph ? "an unknown" : "no", ph);
+                n++;
+            } else if (tp->phases[pi].iterative || tp->phases[pi].verify) {
+                buf_printf(out, "\n- Step %d uses phase \"%s\", whose steps tinycode generates "
+                           "itself - %s.", i, ph, tp->phases[pi].iterative
+                               ? "describe that work in 'iterations'" : "leave it out");
+                n++;
+            }
+        }
+    }
+    for (k = 0; k < tp->nphases; k++) {
+        int found = 0;
+        if (tp->phases[k].optional || tp->phases[k].iterative || tp->phases[k].verify) continue;
+        for (s = steps && steps->type == JSON_ARRAY ? steps->u.kids.head : NULL; s; s = s->next)
+            if (s->type == JSON_OBJECT && !strcmp(json_get_str(s, "phase", ""),
+                                                  tp->phases[k].key))
+                found = 1;
+        if (!found) {
+            buf_printf(out, "\n- No step for the required phase \"%s\" (%s).",
+                       tp->phases[k].key, tp->phases[k].title);
+            n++;
+        }
+    }
+    return n;
+}
+
 int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, int nphases,
                      char *err, size_t errlen)
 {
@@ -887,6 +951,30 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
         if (phases[k].verify) verify = 1;
     }
     if (sdlc && tp->nstages == 0) default_stages(tp);
+    {
+        buf_t pb;
+        int np;
+        buf_init(&pb);
+        np = plan_problems(tp, in, sdlc, verify, &pb);
+        if (np > 1) {
+            buf_t m;
+            buf_init(&m);
+            buf_printf(&m, "The plan has %d problems - fix all of them in the next create_plan "
+                           "call:%s", np, pb.p);
+            if (tp->nphases) {
+                buf_puts(&m, "\nPhases that take 'steps' (in this order):");
+                for (k = 0; k < tp->nphases; k++)
+                    if (!tp->phases[k].iterative && !tp->phases[k].verify)
+                        buf_printf(&m, " %s%s", tp->phases[k].key,
+                                   tp->phases[k].optional ? "(optional)" : "");
+            }
+            tc_strlcpy(err, m.p, errlen);
+            buf_free(&m);
+            buf_free(&pb);
+            return -1;
+        }
+        buf_free(&pb);
+    }
     if (!title || !*title) {
         snprintf(err, errlen, "Missing 'title': give the plan a short title.");
         return -1;
@@ -2024,9 +2112,10 @@ int tplan_update(tplan_t *tp, int id, const char *status, const char *note,
     if (tp->review_pending && (st == STEP_ACTIVE || st == STEP_DONE) &&
         strcmp(s->phase, tp->review_phase) != 0) {
         snprintf(err, errlen,
-                 "Checkpoint after phase \"%s\": review the remaining steps first (add_step, "
-                 "edit_step, update_step skipped, or revise_plan), then call confirm_plan. Only "
-                 "after that continue with step %d.", tp->review_phase, s->id);
+                 "Checkpoint after phase \"%s\": check the remaining steps against your "
+                 "findings first and call confirm_plan (or update_step blocked if the plan no "
+                 "longer fits). Only after that continue with step %d.", tp->review_phase,
+                 s->id);
         return -1;
     }
     if (st == STEP_ACTIVE) {
@@ -2389,11 +2478,10 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
             }
         }
         buf_puts(out,
-            "Before continuing, review the REMAINING steps against these findings: add missing "
-            "steps (add_step), make imprecise ones concrete (edit_step), mark unnecessary ones "
-            "skipped (update_step), or rewrite all remaining steps at once (revise_plan). Then "
-            "call confirm_plan with a short summary of what changed and why - or why the plan "
-            "still holds. Do not start the next step before confirm_plan.\n");
+            "Before continuing, check the REMAINING steps against these findings. If they "
+            "still fit, call confirm_plan with a short summary of why. If they do not fit, "
+            "call update_step with status blocked and explain what would have to change - the "
+            "user decides. Do not start the next step before that.\n");
     } else if (cur) {
         buf_printf(out, "\nCURRENT STEP %d: %s\n", cur->id, cur->title);
         if (cur->phase[0]) {
@@ -2487,19 +2575,22 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
 void tplan_render_rules(buf_t *out)
 {
     buf_puts(out,
-        "You are executing this plan step by step. Rules:\n"
+        "The user approved this plan: carry it out step by step, do not redesign it.\n"
+        "Plan tools:\n"
+        "- update_step: in_progress when you start a step; done when its done_when holds "
+        "(note = evidence: what you ran and saw - tinycode checks it); skipped needs the "
+        "user's OK (note = reason); blocked (note = what you need) stops the plan and hands "
+        "over to the user.\n"
+        "- plan_note: save a fact you will need later (a decision, where something is, a "
+        "problem and its fix). The journal survives compaction and context resets; it does "
+        "not change the plan.\n"
+        "- verify_requirement: record the acceptance check of a requirement: verified "
+        "(evidence), failed (fix it, then check again) or deferred (reason).\n"
+        "- confirm_plan: only at a checkpoint - confirm the remaining plan still fits, or say "
+        "why it does not (then use update_step blocked).\n"
+        "Rules:\n"
         "- Work only on the CURRENT STEP. If it is pending, first call update_step with "
         "status in_progress.\n"
-        "- When its done_when check holds, call update_step with status done and put the "
-        "evidence (what you ran and saw) in note. Then continue with the next step.\n"
-        "- If a step turns out unnecessary call update_step skipped with a reason; if you "
-        "cannot continue without the user, use blocked with the reason.\n"
-        "- If the plan needs changes use add_step, edit_step or revise_plan (rewrites all "
-        "remaining steps).\n"
-        "- Record important facts with plan_note (decisions, where things are, problems and "
-        "their fixes). The journal is kept for you even when the conversation is "
-        "compacted, so you can always continue from it.\n"
-        "- When you have checked a requirement's acceptance criterion, record it with "
-        "verify_requirement.\n"
-        "- Do not stop until every step is done or skipped.\n");
+        "- A step that looks unnecessary is usually quick: do it rather than skipping it.\n"
+        "- Do not stop until every step is done.\n");
 }

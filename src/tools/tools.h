@@ -24,7 +24,7 @@ const tool_def *tool_find(const char *name);
 #define TOOLS_PLAN      2   /* exit_plan_mode */
 #define TOOLS_SKILL     4   /* skill */
 #define TOOLS_READONLY  8   /* only read-only tools (plan mode) */
-#define TOOLS_TASKS     16  /* update_step, add_step, edit_step (active plan) */
+#define TOOLS_TASKS     16  /* update_step, plan_note (executing an approved plan) */
 #define TOOLS_NOWEB     32  /* leave out network tools */
 #define TOOLS_CHECKPOINT 64 /* confirm_plan (plan checkpoint in progress) */
 #define TOOLS_REQS      128 /* verify_requirement (plan has requirements) */

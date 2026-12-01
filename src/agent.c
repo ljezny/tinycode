@@ -52,16 +52,20 @@ void agent_update_tools(agent_t *a)
     int flags = a->ever_flags;
     char groups[64] = "";
     if (a->goal) flags |= TOOLS_GOAL;
+    /* two fixed tool sets: planning (read-only + create_plan) and execution (all tools +
+       the step tools). They switch only on entering /plan and on approval, where the
+       system prompt changes anyway, so the prompt cache is lost there regardless. */
     if (a->plan_mode) flags |= TOOLS_PLAN | TOOLS_READONLY;
     if (skills_count() > 0) flags |= TOOLS_SKILL;
-    if (a->tp) flags |= TOOLS_TASKS;
+    if (a->tp && !a->plan_mode && tplan_is_open(a->tp)) flags |= TOOLS_TASKS;
     /* phase_tools = filter (default): the tool list stays the same for the whole plan
        (changing it invalidates the prompt cache = full prefill); phase groups are
        enforced when a tool is called. hide: also leave other groups out of the list. */
-    if (a->tp && (a->tp->review_pending || a->cfg->phase_tools != 2)) flags |= TOOLS_CHECKPOINT;
-    if (a->tp && a->tp->nreq > 0) flags |= TOOLS_REQS;
+    if ((flags & TOOLS_TASKS) && (a->tp->review_pending || a->cfg->phase_tools != 2))
+        flags |= TOOLS_CHECKPOINT;
+    if ((flags & TOOLS_TASKS) && a->tp->nreq > 0) flags |= TOOLS_REQS;
     if (!a->cfg->web_tools) flags |= TOOLS_NOWEB;
-    a->ever_flags |= flags & (TOOLS_GOAL | TOOLS_PLAN | TOOLS_SKILL | TOOLS_TASKS);
+    a->ever_flags |= flags & (TOOLS_GOAL | TOOLS_SKILL);
     a->groups_phase[0] = 0;
     /* phase tools: only the tool groups of the current plan phase. Changing the
        tools invalidates the prompt cache, but that happens only at phase changes. */
@@ -255,7 +259,10 @@ char *agent_system_prompt(agent_t *a)
             "template uses them, the steps of the non-iterative phases (each with a phase key "
             "from the template, a short title, a detail and done_when) and, if the template "
             "has an iterative phase, the iterations (title, covers = requirement ids, detail, "
-            "test). If something essential is unclear, put it into 'questions' - the user "
+            "test). Each iteration expands into the template's iteration stages, so use as "
+            "few iterations as the work needs - a small change is one iteration. Plan "
+            "completely now: once the user approves, the plan is fixed - steps cannot be "
+            "added, changed or rewritten during execution. If something essential is unclear, put it into 'questions' - the user "
             "answers before planning continues. If the type does not fit after all, call "
             "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type, web_note);
         buf_puts(&b, tmpl ? tmpl : "");
@@ -500,7 +507,7 @@ int agent_plan_load(agent_t *a, const char *path)
 
 static json_value *run_create_plan(agent_t *a, const char *id, const json_value *input)
 {
-    char err[1024], name[160], msg[2400], jpath[1200];
+    char err[2048], name[160], msg[2400], jpath[1200];
     const char *fname = json_get_str(input, "filename", "");
     tplan_t *tp;
     char *ans;
@@ -510,7 +517,7 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
 
     if (!a->plan_mode) {
         ui_tool_result("not in plan mode", 1);
-        return tool_result(id, "Plan mode is not active. Use update_step/add_step/edit_step "
+        return tool_result(id, "Plan mode is not active. Use update_step "
                                "to change the current plan.", 1);
     }
     {   /* open questions go to the user before the plan is made */
@@ -635,6 +642,7 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
         a->plan_done_shown = 0;
         a->since_update = 0;
         agent_set_plan_mode(a, 0);
+        if (strcmp(a->cfg->step_context, "keep") != 0) a->approved_reset = 1;
         first = tplan_current(tp);
         snprintf(msg, sizeof msg,
                  "The user approved the plan (%s). Plan mode is off and all tools are "
@@ -667,10 +675,11 @@ static void next_step_hint(tplan_t *tp, buf_t *out)
 {
     step_t *cur = tplan_current(tp);
     if (tp->review_pending) {
-        buf_printf(out, " CHECKPOINT: phase \"%s\" is finished. Review the remaining steps "
-                        "against your findings now - add_step / edit_step / update_step "
-                        "skipped / revise_plan as needed - then call confirm_plan with a "
-                        "summary. Do not start the next step before that.", tp->review_phase);
+        buf_printf(out, " CHECKPOINT: phase \"%s\" is finished. Check the remaining steps "
+                        "against your findings, then call confirm_plan with a summary of why "
+                        "the plan still fits. If it does not fit, call update_step with "
+                        "status blocked and the reason instead - the user decides.",
+                   tp->review_phase);
         return;
     }
     if (!cur) {
@@ -756,23 +765,6 @@ static int plan_file_target(const tplan_t *tp, const char *path)
     return 0;
 }
 
-/* After revise_plan: list the remaining steps so the model sees exactly what is left. */
-static void revise_summary(const tplan_t *tp, buf_t *m)
-{
-    int i, kept_iter = 0;
-    buf_puts(m, " Remaining steps now:");
-    for (i = 0; i < tp->n; i++) {
-        const step_t *st = &tp->steps[i];
-        if (st->status != STEP_PENDING && st->status != STEP_ACTIVE) continue;
-        buf_printf(m, "\n- %d [%s] %s", st->id, st->phase, st->title);
-        if (st->iter) kept_iter = 1;
-    }
-    if (kept_iter)
-        buf_puts(m, "\nPending iteration steps stay unless you pass 'iterations'; skip "
-                    "unneeded steps with update_step status skipped.");
-    buf_puts(m, "\nDone and skipped steps are kept as history - do not add them again.");
-}
-
 static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
                                  const json_value *in)
 {
@@ -810,19 +802,34 @@ static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
         ui_tool_result("noted", 0);
         return tool_result(id, "Noted in the plan journal.", 0);
     }
-    if (!strcmp(name, "update_step"))
-        rc = tplan_update(a->tp, sid, json_get_str(in, "status", ""), json_get_str(in, "note", ""),
-                          err, sizeof err);
-    else if (!strcmp(name, "revise_plan"))
-        rc = tplan_revise(a->tp, in, err, sizeof err);
-    else if (!strcmp(name, "add_step"))
-        rc = tplan_add(a->tp, (int)json_get_num(in, "after", 0), json_get_str(in, "title", ""),
-                       json_get_str(in, "detail", ""), json_get_str(in, "done_when", ""), err,
-                       sizeof err);
-    else
-        rc = tplan_edit(a->tp, sid, json_get_str(in, "title", NULL),
-                        json_get_str(in, "detail", NULL), json_get_str(in, "done_when", NULL),
-                        err, sizeof err);
+    if (!strcmp(json_get_str(in, "status", ""), "skipped") && tplan_step(a->tp, sid) &&
+        *json_get_str(in, "note", "")) {
+        /* the approved plan belongs to the user: skipping a step needs their OK */
+        const step_t *st = tplan_step(a->tp, sid);
+        char m[600];
+        int ok = 0;
+        if (a->perm.interactive && a->perm.readline) {
+            char q[700], *ans;
+            ui_info("[the model wants to skip step %d: %s - %s]", st->id, st->title,
+                    json_get_str(in, "note", ""));
+            snprintf(q, sizeof q, "  Allow skipping step %d? [y]es/[n]o: ", st->id);
+            ans = a->perm.readline(q);
+            ok = ans && (strchr("yYaAjJ", ans[0]) || !strncmp(ans, "ok", 2));
+            free(ans);
+        }
+        if (!ok) {
+            snprintf(m, sizeof m, "%s skipping step %d. Carry out the step as planned. If it "
+                     "really cannot be done, call update_step with status blocked and the "
+                     "reason.", a->perm.interactive && a->perm.readline
+                         ? "The user did not allow" : "Skipping needs the user's approval, "
+                           "which cannot be asked in this non-interactive session - not",
+                     st->id);
+            ui_tool_result("skip not allowed", 1);
+            return tool_result(id, m, 1);
+        }
+    }
+    rc = tplan_update(a->tp, sid, json_get_str(in, "status", ""), json_get_str(in, "note", ""),
+                      err, sizeof err);
     if (rc < 0) {
         ui_tool_result(err, 1);
         return tool_result(id, err, 1);
@@ -830,13 +837,7 @@ static json_value *run_step_tool(agent_t *a, const char *name, const char *id,
     agent_plan_changed(a);
     agent_plan_show(a, 0);
     buf_init(&msg);
-    if (!strcmp(name, "add_step")) buf_printf(&msg, "Added step %d.", rc);
-    else if (!strcmp(name, "edit_step")) buf_printf(&msg, "Step %d updated.", sid);
-    else if (!strcmp(name, "revise_plan")) {
-        buf_puts(&msg, "Remaining steps replaced.");
-        revise_summary(a->tp, &msg);
-    }
-    else buf_printf(&msg, "Step %d is now %s.", sid, json_get_str(in, "status", ""));
+    buf_printf(&msg, "Step %d is now %s.", sid, json_get_str(in, "status", ""));
     if (tplan_blocked(a->tp))
         buf_puts(&msg, " The plan is blocked: explain to the user what you need and stop.");
     else
@@ -955,6 +956,14 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     if (!strcmp(name, "update_step") || !strcmp(name, "add_step") || !strcmp(name, "edit_step") ||
         !strcmp(name, "revise_plan") || !strcmp(name, "confirm_plan") ||
         !strcmp(name, "plan_note") || !strcmp(name, "verify_requirement")) {
+        if (!strcmp(name, "add_step") || !strcmp(name, "edit_step") ||
+            !strcmp(name, "revise_plan")) {
+            const char *m = "Not available: the plan is approved and fixed. Carry out the "
+                            "current step. If the plan really cannot be followed, call "
+                            "update_step with status blocked and the reason - the user decides.";
+            ui_tool_result("plan is fixed", 1);
+            return tool_result(id, m, 1);
+        }
         if (a->plan_mode) { /* a new plan is being prepared; the old one is set aside */
             const char *m = "Plan mode: you are preparing a NEW plan for the latest request. "
                             "The previous plan is set aside and cannot be changed now. Explore "
@@ -1134,6 +1143,35 @@ static int maybe_step_reset(agent_t *a, const json_value *last_assistant, int fi
     return 1;
 }
 
+/* After the user approved a plan: drop the planning conversation (exploration, drafts)
+   and start execution from the plan alone. The tools and the system prompt change at
+   this moment anyway, so the prompt cache is lost regardless - a short context makes
+   that prefill cheap. */
+static void approval_reset(agent_t *a)
+{
+    buf_t m;
+    step_t *first = a->tp ? tplan_current(a->tp) : NULL;
+    a->approved_reset = 0;
+    if (!a->tp) return;
+    buf_init(&m);
+    buf_printf(&m,
+        "[tinycode: the user approved the plan. The planning conversation was cleared; the "
+        "approved plan with all steps is in the plan status at the end of this message.]\n\n"
+        "Original task:\n%s\n\nPlan: %s\n\nFiles you read while planning are no longer in "
+        "the context: re-read what you need before editing. Start now with step %d: %s. "
+        "First call update_step with id %d and status in_progress.",
+        a->tp->task ? a->tp->task : "", a->tp->path_md, first ? first->id : 1,
+        first ? first->title : "", first ? first->id : 1);
+    ui_info("[plan approved - planning conversation cleared (%lld tokens), executing from "
+            "the plan]", a->last_context);
+    json_free(a->messages);
+    a->messages = json_array();
+    append_user_text(a, m.p);
+    a->last_context = 0;
+    a->context_resets++;
+    buf_free(&m);
+}
+
 static void agent_record_speed(agent_t *a, const llm_result *res)
 {
     long long in = res->usage.input + res->usage.cache_read + res->usage.cache_write;
@@ -1179,7 +1217,7 @@ static double gen_rate(long long out, long long ms)
 
 static int run_loop(agent_t *a)
 {
-    int turn, loops = 0, cutoffs = 0, idle = 0, same = 0;
+    int turn, loops = 0, cutoffs = 0, idle = 0, same = 0, silent = 0;
     unsigned long long last_sig = 0;
     profile_t *p = config_active(a->cfg);
     /* max_turns limits tool rounds WITHOUT progress (no file change, no successful
@@ -1344,7 +1382,33 @@ static int run_loop(agent_t *a)
         }
         idle = progressed ? 0 : idle + 1;
         if (ntools == 0) {
+            int said = 0;
+            const json_value *b;
             json_free(results);
+            for (b = json_get(msg, "content")->u.kids.head; b; b = b->next) {
+                const char *tx = json_get_str(b, "text", "");
+                if (strcmp(json_get_str(b, "type", ""), "text") != 0 ||
+                    !strcmp(tx, "(no response)"))
+                    continue;
+                for (; *tx; tx++)
+                    if (*tx != ' ' && *tx != '\n' && *tx != '\t' && *tx != '\r') said = 1;
+            }
+            /* small models sometimes end the response after thinking only: no text, no
+               tool call ("first I'll look at the files" - and stop). Push them on. */
+            if (!said && !hit_limit && ++silent <= 2) {
+                ui_info("[the model stopped without answering or acting - asking it to "
+                        "continue]");
+                append_user_text(a, a->plan_mode
+                    ? "You stopped after thinking, without calling a tool or writing an "
+                      "answer. If you meant to act, do it now (the next read-only tool, or "
+                      "create_plan when you have enough information). If you are finished, "
+                      "write your short answer to the user. Never assume the user approved "
+                      "a plan."
+                    : "You stopped after thinking, without calling a tool or writing an "
+                      "answer. If you meant to act, call the tool now; if you are finished, "
+                      "write your short answer to the user.");
+                continue;
+            }
             if (hit_limit && ++cutoffs <= 3) {
                 ui_info("[asking the model to continue in smaller steps]");
                 append_user_text(a,
@@ -1379,6 +1443,10 @@ static int run_loop(agent_t *a)
         if (interrupted) {
             ui_info("[interrupted]");
             return LLM_EINTR;
+        }
+        if (a->approved_reset) {
+            approval_reset(a);
+            continue;
         }
         if (a->tp && tplan_done_count(a->tp) > done_before &&
             maybe_step_reset(a, msg, step_before))

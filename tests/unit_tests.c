@@ -1253,7 +1253,9 @@ static void test_taskplan(void)
         in = J("{\"title\":\"T\",\"steps\":[{\"phase\":\"magic\",\"title\":\"a\",\"done_when\":\"x\"},"
                "{\"title\":\"b\",\"done_when\":\"y\"}]}");
         CHECK(tplan_from_input(t3, in, ph, np, err, sizeof err) != 0);
-        CHECK(strstr(err, "unknown phase \"magic\". Use one of: environment analysis") != NULL);
+        CHECK(strstr(err, "Step 1 has an unknown phase \"magic\"") != NULL);
+        CHECK(strstr(err, "Step 2 has no phase") != NULL);
+        CHECK(strstr(err, "Phases that take 'steps' (in this order): environment analysis") != NULL);
         json_free(in);
         in = J("{\"title\":\"Full\",\"steps\":["
                "{\"phase\":\"environment\",\"title\":\"e\",\"done_when\":\"x\"},"

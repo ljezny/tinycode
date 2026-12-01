@@ -233,7 +233,7 @@ ne do přemýšlení.
 **Zacyklení:** když model začne generovat stále stejný text (typicky smyčka v přemýšlení),
 tinycode stream přeruší a pošle mu pokyn, ať přestane přemýšlet a jedná. Po třech
 pokusech to vzdá. V plánovacím režimu se odpověď „ano/ok/yes“ v chatu převede na pokyn
-zavolat `exit_plan_mode`.
+zavolat `create_plan`.
 
 **GitHub a web:** model umí hledat kód ve veřejných repozitářích (`github_search_code`,
 GitHub code search), hledat repozitáře (`github_search_repos`), číst soubory a adresáře
@@ -297,9 +297,9 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
   (*Structure, Files, Interfaces, Requirements coverage*). Fázi nejde uzavřít, dokud dokument
   neexistuje a nemá všechny sekce. Obsah dostane model při kontrolním bodu, cesty vidí
   v deníku a code review se odkazuje na návrh. V `plans/<plán>.md` jsou na dokumenty odkazy.
-- *Kontrolní body* `(review)`: po analýze a návrhu model projde zbývající plán podle
-  zjištění (`add_step`, `edit_step`, `revise_plan` – umí nahradit i nedokončené iterace)
-  a zavolá `confirm_plan`; změny uvidíš jako rozdíl a schválíš.
+- *Kontrolní body* `(review)`: po analýze a návrhu model zkontroluje zbývající plán podle
+  zjištění a potvrdí ho (`confirm_plan`); když už nesedí, zablokuje krok (`blocked`)
+  a rozhodneš ty.
 - *Deník:* tinycode u kroku zapisuje čtené/zapsané/upravené soubory a příkazy s výsledkem,
   model si ukládá zjištění přes `plan_note`. Deník je v plánu a model ho vidí v každém
   požadavku, takže přežije `/compact` i `/plan resume`.
@@ -324,24 +324,35 @@ ne do přemýšlení.
 **Zacyklení:** když model začne generovat stále stejný text (typicky smyčka v přemýšlení),
 tinycode stream přeruší a pošle mu pokyn, ať přestane přemýšlet a jedná. Po třech
 pokusech to vzdá. V plánovacím režimu se odpověď „ano/ok/yes“ v chatu převede na pokyn
-zavolat `exit_plan_mode`.
+zavolat `create_plan`.
+Když model skončí odpověď jen přemýšlením – bez textu i bez volání nástroje (typické
+u malých modelů: „nejdřív se podívám na soubory“ a konec) – tinycode ho až dvakrát
+pobídne, ať buď jedná, nebo odpoví.
 
 **Plány krok po kroku:** stav plánu drží tinycode, ne model.
 - *Fáze ze šablony* (výchozí: kontrola prostředí → analýza současného stavu → návrh řešení →
   implementace → sestavení → testy → dokumentace). Každý krok má `phase`, `title`, `detail`
   a `done_when`. Plán bez povinné fáze, se špatným pořadím nebo bez `done_when` tinycode
   odmítne a modelu řekne, co opravit. Fáze s `?` (např. `docs?`) je volitelná.
+- *Schválený plán je pevný:* plánovací a prováděcí režim mají každý vlastní sadu nástrojů.
+  Při plánování jen čtecí nástroje (soubory, web, GitHub) a `choose_plan_type` /
+  `create_plan`; při provádění všechny pracovní nástroje a `update_step`, `plan_note`,
+  `verify_requirement`, `confirm_plan`. Nástroje na změnu plánu model při provádění nemá –
+  plán mění jen uživatel (`/todo`). Přeskočit krok smí model jen s tvým souhlasem (zeptá se
+  „Allow skipping step N?“, neinteraktivně se odmítne). Sady se přepínají jen při vstupu do
+  `/plan` a při schválení, kdy se mění i system prompt, takže to nestojí žádný prefill navíc.
+- *Po schválení* tinycode zahodí plánovací konverzaci (průzkum, návrhy) a provádění začne
+  jen z úkolu a plánu – prefill při přechodu je pak krátký (`step_context = keep` to vypne).
 - *Provádění:* model vidí v každém požadavku jen aktuální krok s detailem a podmínkou;
-  stav mění nástroji `update_step` (`done` vyžaduje důkaz v `note`), `add_step`, `edit_step`.
-  Rozpracovaný smí být jen jeden krok.
+  stav mění nástrojem `update_step` (`done` vyžaduje důkaz v `note`). Rozpracovaný smí být
+  jen jeden krok.
 - *Připomínky:* po `plan_remind` (výchozí 6) akcích bez aktualizace plánu dostane model
   připomínku aktuálního kroku; když skončí s otevřenými kroky, tinycode ho popostrčí dál
   (max `goal_max_turns` kol). Zablokovaný krok (`blocked`) běh zastaví.
 - *Kontrolní body:* fáze označená v šabloně `(review)` (výchozí: analýza a návrh) končí
-  kontrolou. Než model smí začít další krok, musí projít zbývající kroky podle toho, co
-  zjistil: doplnit (`add_step`), upřesnit (`edit_step`), přeskočit nebo vše přepsat naráz
-  (`revise_plan`) a pak zavolat `confirm_plan` se zdůvodněním. Pokud se plán změnil, uvidíš
-  rozdíl (`+` přidáno, `~` změněno, `-` odebráno/přeskočeno) a schválíš ho.
+  kontrolou. Než model smí začít další krok, musí zbývající kroky porovnat se zjištěními
+  a zavolat `confirm_plan` se zdůvodněním, proč plán dál platí. Když neplatí, použije
+  `update_step blocked` a rozhodneš ty.
 - *Deník:* tinycode u aktuálního kroku sám zapisuje, co model udělal (čtené, zapsané a upravené
   soubory, spuštěné příkazy s výsledkem), a model si ukládá důležitá zjištění nástrojem
   `plan_note`. Deník je v plánu (`.json`, `.md`) a model ho vidí v každém požadavku, takže

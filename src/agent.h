@@ -33,6 +33,7 @@ typedef struct {
     int tool_err;             /* the last tool round had an error (think=auto) */
     int think_step;           /* plan step the model last thought about (think=auto) */
     int context_resets;       /* step_context resets done */
+    int approved_reset;       /* clear the planning conversation after approval */
     json_value *pending;      /* image blocks attached to the next message */
     usage_t total;            /* session totals */
     double cost;              /* estimated USD */

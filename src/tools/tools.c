@@ -201,25 +201,16 @@ static const char *TYPE_SCHEMA =
     "\"reason\":{\"type\":\"string\",\"description\":\"Why this type fits\"}"
     "},\"required\":[\"type\"]}";
 static const char *UPD_DESC =
-    "Change the status of a plan step: in_progress when you start it, done when its "
-    "done_when check holds (note = evidence), skipped or blocked (note = reason).";
+    "Change the status of a step of the approved plan: in_progress when you start it, done "
+    "when its done_when check holds (note = evidence: what you ran and saw - tinycode checks "
+    "it), skipped (note = reason; the user must allow it) or blocked (note = what you need; "
+    "the plan stops and the user decides).";
 static const char *UPD_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"id\":{\"type\":\"integer\",\"description\":\"Step number\"},"
     "\"status\":{\"type\":\"string\",\"enum\":[\"in_progress\",\"done\",\"skipped\",\"blocked\",\"pending\"]},"
     "\"note\":{\"type\":\"string\",\"description\":\"Evidence for done, reason for skipped/blocked\"}"
     "},\"required\":[\"id\",\"status\"]}";
-static const char *ADD_DESC = "Add a new step to the plan (e.g. when you discover missing work).";
-static const char *ADD_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"after\":{\"type\":\"integer\",\"description\":\"Insert after this step number (0 = at the end)\"},"
-    "\"title\":{\"type\":\"string\"},\"detail\":{\"type\":\"string\"},"
-    "\"done_when\":{\"type\":\"string\"}"
-    "},\"required\":[\"title\",\"done_when\"]}";
-static const char *REV_DESC =
-    "Rewrite the remaining (pending) work at once, e.g. after the analysis or design showed "
-    "that the plan does not fit: 'steps' replaces the pending steps of normal phases, "
-    "'iterations' replaces the pending iterations. Finished and running steps stay.";
 static const char *VER_DESC =
     "Record the result of checking a requirement against its acceptance criterion: verified "
     "(evidence = what you ran and saw), failed, or deferred (with the reason).";
@@ -229,23 +220,9 @@ static const char *VER_SCHEMA =
     "\"status\":{\"type\":\"string\",\"enum\":[\"verified\",\"failed\",\"deferred\"]},"
     "\"evidence\":{\"type\":\"string\"}"
     "},\"required\":[\"id\",\"status\",\"evidence\"]}";
-static const char *REV_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"reason\":{\"type\":\"string\",\"description\":\"Why the plan changes\"},"
-    "\"iterations\":{\"type\":\"array\",\"description\":\"New remaining iterations (replace the "
-    "pending ones)\",\"items\":{\"type\":\"object\",\"properties\":{"
-    "\"title\":{\"type\":\"string\"},\"covers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},"
-    "\"detail\":{\"type\":\"string\"},\"test\":{\"type\":\"string\"}},"
-    "\"required\":[\"title\",\"covers\"]}},"
-    "\"steps\":{\"type\":\"array\",\"description\":\"The new remaining steps in order\","
-    "\"items\":{\"type\":\"object\",\"properties\":{"
-    "\"phase\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},"
-    "\"detail\":{\"type\":\"string\"},\"done_when\":{\"type\":\"string\"}"
-    "},\"required\":[\"title\",\"done_when\"]}}"
-    "}}";
 static const char *CONF_DESC =
-    "Finish a plan checkpoint: confirm the reviewed remaining steps and say what changed "
-    "and why (or why the plan still holds).";
+    "Finish a plan checkpoint: confirm that the remaining steps still fit what you found and "
+    "say why. If they do not fit, call update_step blocked with the reason instead.";
 static const char *CONF_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"summary\":{\"type\":\"string\",\"description\":\"What changed in the plan and why\"}"
@@ -257,12 +234,6 @@ static const char *NOTE_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"text\":{\"type\":\"string\",\"description\":\"The fact, one or two sentences\"}"
     "},\"required\":[\"text\"]}";
-static const char *EDIT_DESC = "Change the title, detail or done_when of a step that is not done yet.";
-static const char *EDIT_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"id\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},"
-    "\"detail\":{\"type\":\"string\"},\"done_when\":{\"type\":\"string\"}"
-    "},\"required\":[\"id\"]}";
 
 static const tool_def SKILL_TOOL = {
     SKILL_TOOL_NAME,
@@ -356,9 +327,6 @@ json_value *tools_json_for(int flags, const char *groups)
     }
     if (flags & TOOLS_TASKS) {
         json_push(arr, mk_tool("update_step", UPD_DESC, UPD_SCHEMA));
-        json_push(arr, mk_tool("add_step", ADD_DESC, ADD_SCHEMA));
-        json_push(arr, mk_tool("edit_step", EDIT_DESC, EDIT_SCHEMA));
-        json_push(arr, mk_tool("revise_plan", REV_DESC, REV_SCHEMA));
         if (flags & TOOLS_CHECKPOINT)
             json_push(arr, mk_tool("confirm_plan", CONF_DESC, CONF_SCHEMA));
         json_push(arr, mk_tool("plan_note", NOTE_DESC, NOTE_SCHEMA));
