@@ -20,13 +20,15 @@ typedef struct {
     char title[96];      /* e.g. "Environment check" */
     char desc[400];
     int optional;        /* "- key?: ..." in the template */
-    int review;          /* "(review)": checkpoint after the phase */
+    int review;          /* "(review)": accepted for old templates, no effect */
     int iterative;       /* "(iterative)": steps generated from create_plan iterations */
     int verify;          /* "(verify)": generated step checking every requirement */
     int run;             /* "(run)" stage: needs a successful command in the step */
     int readcode;        /* "(readcode)" stage: code review of the iteration's files */
     int runfail;         /* "(run-fail)": a command must FAIL in the phase (reproduction) */
     int repro;           /* "(repro)": the reproduction command must now pass */
+    int autorun;         /* "(auto)" stage: tinycode runs the step's check command first and
+                            calls the model only when it fails */
     int sources;         /* "(sources)" on a verify phase: evidence must cite a source */
     char doc[96];        /* "(doc analysis: A; B)": plans/<plan>.<doc>.md, or a path with
                             '/' relative to the working directory ({plan} = plan name) */
@@ -41,6 +43,7 @@ typedef struct {
     char *acceptance;
     int status;
     char *evidence;
+    int manual;          /* only the user can judge it: tinycode asks them */
 } req_t;
 
 typedef struct {
@@ -55,6 +58,8 @@ typedef struct {
     int iter;        /* iteration number (1..) for generated iteration steps */
     char stage[32];  /* iteration stage key (implement, build, test, review...) */
     char covers[128];/* requirement ids, "R1,R2" */
+    char *check;     /* command tinycode runs to check the step (exit 0 = pass), or NULL */
+    char *ask;       /* question the user answers after the step (manual check), or NULL */
 } step_t;
 
 typedef struct {
@@ -67,10 +72,7 @@ typedef struct {
     phase_t phases[TPLAN_MAX_PHASES];
     int nphases;
     int next_id;
-    int review_pending;    /* checkpoint: remaining steps must be reviewed */
-    char review_phase[32];
-    json_value *snapshot;  /* open steps when the checkpoint started (for the diff) */
-    char *notes;           /* plan_note entries written by the model */
+    char *notes;           /* free notes (older plans: plan_note entries) */
     char type[32];         /* plan type (feature, bugfix, research, refactor, task, custom) */
     char repro[200];       /* reproduction command (bugfix), as logged in the journal */
     req_t reqs[TPLAN_MAX_REQS];
@@ -116,7 +118,7 @@ step_t *tplan_blocked(tplan_t *tp);
 const char *tplan_status_name(int st);
 int tplan_status_parse(const char *s);
 
-/* Model operations; return 0 or -1 with a message for the model in err. */
+/* Step operations (used by the executor and /todo); return 0 or -1 with a message in err. */
 int tplan_update(tplan_t *tp, int id, const char *status, const char *note,
                  char *err, size_t errlen);
 int tplan_add(tplan_t *tp, int after, const char *title, const char *detail,
@@ -131,10 +133,6 @@ int tplan_revise(tplan_t *tp, const json_value *in, char *err, size_t errlen);
 int tplan_verify_req(tplan_t *tp, const char *id, const char *status, const char *evidence,
                      char *err, size_t errlen);
 int tplan_reqs_verified(const tplan_t *tp); /* verified + deferred */
-/* Changes of the remaining steps since the checkpoint started; returns count. */
-int tplan_diff(const tplan_t *tp, buf_t *out);
-/* Finish the checkpoint. */
-void tplan_confirm(tplan_t *tp);
 
 /* Phase (or iteration stage) definition of a step; NULL if unknown. */
 const phase_t *tplan_step_phase(const tplan_t *tp, const step_t *s);
@@ -151,6 +149,8 @@ void tplan_render_md(const tplan_t *tp, buf_t *out);
 void tplan_render_term(const tplan_t *tp, buf_t *out, int detailed);
 /* Dynamic plan state (<plan>: list, journal, checkpoint, current step). It
  * changes on every step, so it is sent at the end of the latest message. */
+/* Is the step the generated "verify every requirement" step? */
+int tplan_is_verify_step(const tplan_t *tp, const step_t *s);
 void tplan_render_status(tplan_t *tp, buf_t *out);
 /* Static execution rules (stable, part of the system prompt). */
 void tplan_render_rules(buf_t *out);

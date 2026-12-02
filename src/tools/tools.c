@@ -12,11 +12,16 @@ static const tool_def TOOLS[] = {
     {"bash",
      "Run a shell command with /bin/sh in the current working directory. "
      "Returns combined stdout and stderr plus the exit code. Use for building, "
-     "testing, git and other CLI tasks. Do not use it for interactive programs. "
+     "testing, git and other CLI tasks. Do not use it for interactive programs. A program "
+     "that keeps running (server, GUI app, watcher) would block until the timeout: start it "
+     "with background = true instead. "
      "Prefer read_file/grep/glob/list_dir for reading and searching files.",
      "{\"type\":\"object\",\"properties\":{"
      "\"command\":{\"type\":\"string\",\"description\":\"Shell command to run\"},"
-     "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"}"
+     "\"timeout\":{\"type\":\"integer\",\"description\":\"Timeout in seconds (default 120, max 600)\"},"
+     "\"background\":{\"type\":\"boolean\",\"description\":\"true for a program that keeps "
+     "running: it is started and the call returns at once with its pid and a log file with "
+     "its output. Check it with a second command; stop it with kill <pid>.\"}"
      "},\"required\":[\"command\"]}",
      0, tool_bash, 0},
     {"read_file",
@@ -160,7 +165,8 @@ static const char *PLAN_DESC =
     "Create the structured plan (plan mode only). Write the requirements (with testable "
     "acceptance criteria), the steps of the non-iterative phases and - if the template has an "
     "iterative phase - the iterations. tinycode expands iterations into their stages, saves "
-    "the plan, asks the user and then tracks it step by step.";
+    "the plan, asks the user and then runs it step by step: it gives you one step at a time, "
+    "runs the check commands itself and asks the user what only a person can judge.";
 static const char *PLAN_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"title\":{\"type\":\"string\",\"description\":\"Short plan title\"},"
@@ -172,15 +178,26 @@ static const char *PLAN_SCHEMA =
     "\"requirements\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
     "\"id\":{\"type\":\"string\",\"description\":\"R1, R2, ...\"},"
     "\"text\":{\"type\":\"string\",\"description\":\"What the result must do\"},"
-    "\"acceptance\":{\"type\":\"string\",\"description\":\"Concrete check, e.g. './calc 2 + 3' prints 5\"}"
+    "\"acceptance\":{\"type\":\"string\",\"description\":\"Concrete check, e.g. './calc 2 + 3' prints 5\"},"
+    "\"manual\":{\"type\":\"boolean\",\"description\":\"true when only a person can judge it "
+    "(it looks right, a window opens): tinycode asks the user\"}"
     "},\"required\":[\"id\",\"text\",\"acceptance\"]}},"
+    "\"commands\":{\"type\":\"object\",\"description\":\"Shell commands tinycode runs itself to "
+    "check steps (exit 0 = pass), by iteration stage or phase key, e.g. {\\\"build\\\":\\\"make\\\","
+    "\\\"test\\\":\\\"make test\\\"}. Must finish on their own - never a program that keeps "
+    "running.\",\"additionalProperties\":{\"type\":\"string\"}},"
     "\"steps\":{\"type\":\"array\",\"description\":\"Steps of the non-iterative phases "
     "(environment, analysis, design, deployment, docs ...)\",\"items\":{\"type\":\"object\","
     "\"properties\":{"
     "\"phase\":{\"type\":\"string\",\"description\":\"Phase key from the plan template\"},"
     "\"title\":{\"type\":\"string\",\"description\":\"What to do, short\"},"
     "\"detail\":{\"type\":\"string\",\"description\":\"How: files, commands, specifics\"},"
-    "\"done_when\":{\"type\":\"string\",\"description\":\"Concrete check that proves the step is done\"}"
+    "\"done_when\":{\"type\":\"string\",\"description\":\"Concrete check that proves the step is done\"},"
+    "\"check\":{\"type\":\"string\",\"description\":\"Optional shell command tinycode runs itself "
+    "when the step is finished; exit 0 = done. Must finish on its own.\"},"
+    "\"user_check\":{\"type\":\"string\",\"description\":\"Optional yes/no question tinycode asks "
+    "the user after the step, when only a person can judge the result (e.g. 'Did the app "
+    "window open?')\"}"
     "},\"required\":[\"title\",\"done_when\"]}},"
     "\"iterations\":{\"type\":\"array\",\"description\":\"Increments of the iterative phase, in "
     "order; every requirement must be covered\",\"items\":{\"type\":\"object\",\"properties\":{"
@@ -200,40 +217,15 @@ static const char *TYPE_SCHEMA =
     "instructions, e.g. feature, bugfix, research, refactor, task\"},"
     "\"reason\":{\"type\":\"string\",\"description\":\"Why this type fits\"}"
     "},\"required\":[\"type\"]}";
-static const char *UPD_DESC =
-    "Change the status of a step of the approved plan: in_progress when you start it, done "
-    "when its done_when check holds (note = evidence: what you ran and saw - tinycode checks "
-    "it), skipped (note = reason; the user must allow it) or blocked (note = what you need; "
-    "the plan stops and the user decides).";
-static const char *UPD_SCHEMA =
+static const char *ASK_DESC =
+    "Ask the user one question and wait for the answer. Only for what you cannot find out "
+    "or decide yourself while carrying out the plan: a decision between real alternatives, "
+    "missing information, a password or access. Not for permission to continue.";
+static const char *ASK_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
-    "\"id\":{\"type\":\"integer\",\"description\":\"Step number\"},"
-    "\"status\":{\"type\":\"string\",\"enum\":[\"in_progress\",\"done\",\"skipped\",\"blocked\",\"pending\"]},"
-    "\"note\":{\"type\":\"string\",\"description\":\"Evidence for done, reason for skipped/blocked\"}"
-    "},\"required\":[\"id\",\"status\"]}";
-static const char *VER_DESC =
-    "Record the result of checking a requirement against its acceptance criterion: verified "
-    "(evidence = what you ran and saw), failed, or deferred (with the reason).";
-static const char *VER_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"id\":{\"type\":\"string\",\"description\":\"Requirement id, e.g. R1\"},"
-    "\"status\":{\"type\":\"string\",\"enum\":[\"verified\",\"failed\",\"deferred\"]},"
-    "\"evidence\":{\"type\":\"string\"}"
-    "},\"required\":[\"id\",\"status\",\"evidence\"]}";
-static const char *CONF_DESC =
-    "Finish a plan checkpoint: confirm that the remaining steps still fit what you found and "
-    "say why. If they do not fit, call update_step blocked with the reason instead.";
-static const char *CONF_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"summary\":{\"type\":\"string\",\"description\":\"What changed in the plan and why\"}"
-    "},\"required\":[\"summary\"]}";
-static const char *NOTE_DESC =
-    "Save an important fact to the plan journal (a decision, where something is, a problem "
-    "and its fix). The journal stays visible to you even after the conversation is compacted.";
-static const char *NOTE_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"text\":{\"type\":\"string\",\"description\":\"The fact, one or two sentences\"}"
-    "},\"required\":[\"text\"]}";
+    "\"question\":{\"type\":\"string\",\"description\":\"The question, with what you already "
+    "tried or the options you see\"}"
+    "},\"required\":[\"question\"]}";
 
 static const tool_def SKILL_TOOL = {
     SKILL_TOOL_NAME,
@@ -325,14 +317,7 @@ json_value *tools_json_for(int flags, const char *groups)
         json_push(arr, mk_tool("choose_plan_type", TYPE_DESC, TYPE_SCHEMA));
         json_push(arr, mk_tool(PLAN_TOOL_NAME, PLAN_DESC, PLAN_SCHEMA));
     }
-    if (flags & TOOLS_TASKS) {
-        json_push(arr, mk_tool("update_step", UPD_DESC, UPD_SCHEMA));
-        if (flags & TOOLS_CHECKPOINT)
-            json_push(arr, mk_tool("confirm_plan", CONF_DESC, CONF_SCHEMA));
-        json_push(arr, mk_tool("plan_note", NOTE_DESC, NOTE_SCHEMA));
-        if (flags & TOOLS_REQS)
-            json_push(arr, mk_tool("verify_requirement", VER_DESC, VER_SCHEMA));
-    }
+    if (flags & TOOLS_TASKS) json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));
     if (flags & TOOLS_GOAL) json_push(arr, mk_tool(GOAL_TOOL_NAME, GOAL_DESC, GOAL_SCHEMA));
     return arr;
 }
@@ -389,6 +374,8 @@ static unsigned g_out_seq;
 
 void tool_set_output_limit(size_t bytes) { if (bytes >= 2000) g_out_limit = bytes; }
 size_t tool_output_limit(void) { return g_out_limit; }
+const char *tool_output_dir(void) { return g_out_dir; }
+
 void tool_set_output_dir(const char *dir)
 {
     snprintf(g_out_dir, sizeof g_out_dir, "%s", dir && *dir ? dir : ".tinycode/out");

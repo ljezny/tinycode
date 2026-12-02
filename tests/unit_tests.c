@@ -818,31 +818,28 @@ static void test_tools(void)
     {
         json_value *all = tools_json(0), *some = tools_json_for(TOOLS_TASKS, "read,bash");
         const json_value *t;
-        int has_write = 0, has_bash = 0, has_upd = 0, has_conf = 0;
+        int has_write = 0, has_bash = 0, has_ask = 0, has_upd = 0;
         CHECK(tool_in_groups("write_file", "read,write") == 1);
         CHECK(tool_in_groups("edit_file", "read,bash") == 0);
         CHECK(tool_in_groups("web_fetch", "read,write,bash") == 0);
         CHECK(tool_in_groups("web_fetch", "web") == 1);
         CHECK(tool_in_groups("grep", "read") == 1);
         CHECK(tool_in_groups("bash", "") == 1);
-        CHECK(tool_in_groups("update_step", "read") == 1); /* not a built-in */
+        CHECK(tool_in_groups("ask_user", "read") == 1); /* not a built-in */
         CHECK(tool_in_groups("edit_file", "read,edit_file") == 1); /* by name */
         for (t = some->u.kids.head; t; t = t->next) {
             const char *n = json_get_str(t, "name", "");
             if (!strcmp(n, "write_file")) has_write = 1;
             if (!strcmp(n, "bash")) has_bash = 1;
-            if (!strcmp(n, "update_step")) has_upd = 1;
-            if (!strcmp(n, "confirm_plan")) has_conf = 1;
+            if (!strcmp(n, "ask_user")) has_ask = 1;
+            /* the model has no tool that changes the plan */
+            if (!strcmp(n, "update_step") || !strcmp(n, "confirm_plan") ||
+                !strcmp(n, "plan_note") || !strcmp(n, "verify_requirement"))
+                has_upd = 1;
         }
-        CHECK(!has_write && has_bash && has_upd && !has_conf);
+        CHECK(!has_write && has_bash && has_ask && !has_upd);
         CHECK(json_count(some) < json_count(all));
         json_free(all);
-        json_free(some);
-        some = tools_json(TOOLS_TASKS | TOOLS_CHECKPOINT);
-        has_conf = 0;
-        for (t = some->u.kids.head; t; t = t->next)
-            if (!strcmp(json_get_str(t, "name", ""), "confirm_plan")) has_conf = 1;
-        CHECK(has_conf);
         json_free(some);
     }
     /* (tools: ...) template flag */
@@ -1306,24 +1303,17 @@ static void test_taskplan(void)
         CHECK(tplan_from_input(t4, in, ph, np, err, sizeof err) == 0);
         json_free(in);
         CHECK(tplan_update(t4, 1, "done", "cc ok", err, sizeof err) == 0);
-        CHECK(!t4->review_pending); /* environment has no checkpoint */
         CHECK(tplan_update(t4, 2, "done", "found parser.c", err, sizeof err) == 0);
-        CHECK(!t4->review_pending); /* a2 still open */
         CHECK(tplan_update(t4, 3, "done", "uses make", err, sizeof err) == 0);
-        CHECK(t4->review_pending);
-        CHECK_STR(t4->review_phase, "analysis");
-        CHECK(tplan_update(t4, 4, "in_progress", NULL, err, sizeof err) != 0);
-        CHECK(strstr(err, "call confirm_plan") != NULL);
+        /* (review) of older templates is accepted but no checkpoint holds the plan */
         buf_init(&b);
         tplan_render_prompt(t4, &b);
-        CHECK(strstr(b.p, "CHECKPOINT after phase") != NULL);
-        CHECK(strstr(b.p, "- 2. a1: found parser.c") != NULL);
-        CHECK(strstr(b.p, "\nCURRENT STEP 4") == NULL);
+        CHECK(strstr(b.p, "CHECKPOINT") == NULL);
+        CHECK(strstr(b.p, "\nCURRENT STEP 4") != NULL);
         buf_free(&b);
-        /* review state survives save/load */
         j = tplan_to_json(t4);
         t5 = tplan_from_json(j, err, sizeof err);
-        CHECK(t5 && t5->review_pending && t5->phases[1].review);
+        CHECK(t5 && t5->phases[1].review);
         json_free(j);
         tplan_free(t5);
         /* skip + edit + revise */
@@ -1345,16 +1335,58 @@ static void test_taskplan(void)
         CHECK(strcmp(t4->steps[4].title, "Rewrite parser") == 0 || strcmp(t4->steps[5].title, "Rewrite parser") == 0);
         CHECK(strcmp(t4->steps[3].phase, "design") == 0); /* sorted by phase */
         CHECK(tplan_step(t4, 9) && strcmp(tplan_step(t4, 9)->title, "Design parser API") == 0);
-        buf_init(&b);
-        CHECK(tplan_diff(t4, &b) > 0);
-        CHECK(strstr(b.p, "+ 9. Design parser API") != NULL);
-        CHECK(strstr(b.p, "- 4. d (removed)") != NULL);
-        CHECK(strstr(b.p, "- 6. i2 (skipped: merged into i1)") != NULL);
-        buf_free(&b);
-        tplan_confirm(t4);
-        CHECK(!t4->review_pending);
         CHECK(tplan_update(t4, 9, "in_progress", NULL, err, sizeof err) == 0);
         tplan_free(t4);
+    }
+    /* checks run by tinycode: commands per stage / phase, step check, user_check, manual */
+    {
+        phase_t ph[TPLAN_MAX_PHASES], sg[TPLAN_MAX_STAGES];
+        const char *tmpl = tplan_default_template();
+        int np = tplan_parse_phases(tmpl, ph, TPLAN_MAX_PHASES);
+        int ns = tplan_parse_stages(tmpl, sg, TPLAN_MAX_STAGES), i, nbuild = 0, ntest = 0;
+        tplan_t *t8 = tplan_new(), *t9;
+        CHECK(ns == 4 && sg[1].run && sg[1].autorun && sg[2].run && !sg[2].autorun);
+        tplan_set_stages(t8, sg, ns);
+        in = J("{\"title\":\"K\",\"requirements\":["
+               "{\"id\":\"R1\",\"text\":\"adds\",\"acceptance\":\"2+3 prints 5\"},"
+               "{\"id\":\"R2\",\"text\":\"window opens\",\"acceptance\":\"a window shows\",\"manual\":true}],"
+               "\"commands\":{\"build\":\"make\",\"test\":\"make test\",\"deployment\":\"make dist\"},"
+               "\"steps\":[{\"phase\":\"environment\",\"title\":\"e\",\"done_when\":\"x\",\"check\":\"cc --version\"},"
+               "{\"phase\":\"analysis\",\"title\":\"a\",\"done_when\":\"x\"},"
+               "{\"phase\":\"design\",\"title\":\"d\",\"done_when\":\"x\"},"
+               "{\"phase\":\"deployment\",\"title\":\"pack\",\"done_when\":\"x\"},"
+               "{\"phase\":\"deployment\",\"title\":\"run\",\"done_when\":\"x\",\"user_check\":\"Did the window open?\"}],"
+               "\"iterations\":[{\"title\":\"all\",\"covers\":[\"R1\",\"R2\"]}]}");
+        CHECK(tplan_from_input(t8, in, ph, np, err, sizeof err) == 0);
+        json_free(in);
+        CHECK(t8->reqs[1].manual && !t8->reqs[0].manual);
+        CHECK(t8->steps[0].check && !strcmp(t8->steps[0].check, "cc --version"));
+        for (i = 0; i < t8->n; i++) {
+            const step_t *s = &t8->steps[i];
+            if (!strcmp(s->stage, "build") && s->check && !strcmp(s->check, "make")) nbuild++;
+            if (!strcmp(s->stage, "test") && s->check && !strcmp(s->check, "make test")) ntest++;
+            if (!strcmp(s->stage, "implement") || !strcmp(s->stage, "review")) CHECK(!s->check);
+            if (!strcmp(s->title, "pack")) CHECK(!s->check); /* not the last of its phase */
+            if (!strcmp(s->title, "run")) {
+                CHECK(s->check && !strcmp(s->check, "make dist"));
+                CHECK(s->ask && !strcmp(s->ask, "Did the window open?"));
+            }
+            if (!strcmp(s->phase, "verification")) CHECK(tplan_is_verify_step(t8, s));
+            else CHECK(!tplan_is_verify_step(t8, s));
+        }
+        CHECK(nbuild == 1 && ntest == 1);
+        j = tplan_to_json(t8);
+        t9 = tplan_from_json(j, err, sizeof err);
+        CHECK(t9 && t9->reqs[1].manual && t9->stages[1].autorun);
+        CHECK(t9 && t9->steps[0].check && !strcmp(t9->steps[0].check, "cc --version"));
+        json_free(j);
+        buf_init(&b);
+        tplan_render_prompt(t9, &b);
+        CHECK(strstr(b.p, "tinycode itself runs `cc --version`") != NULL);
+        CHECK(strstr(b.p, "update_step") == NULL && strstr(b.p, "verify_requirement") == NULL);
+        buf_free(&b);
+        tplan_free(t9);
+        tplan_free(t8);
     }
     /* journal */
     {
@@ -1373,7 +1405,7 @@ static void test_taskplan(void)
         tplan_render_prompt(t6, &b);
         CHECK(strstr(b.p, "<journal>\n1. one\n   did: wrote a.c; ran `make` -> exit 0\n") != NULL);
         CHECK(strstr(b.p, "[step 1] parser is in src/p.c second line") != NULL);
-        CHECK(strstr(b.p, "plan_note") != NULL);
+        CHECK(strstr(b.p, "ask_user") != NULL);
         buf_free(&b);
         CHECK(tplan_update(t6, 1, "done", "built", err, sizeof err) == 0);
         for (i = 0; i < 10; i++) {
@@ -1435,7 +1467,7 @@ static void test_sdlc(void)
     CHECK(np == 7 && ns == 4);
     CHECK_STR(ph[1].doc, "analysis");
     CHECK_STR(ph[1].sections, "Current state; Relevant files; Constraints and risks");
-    CHECK(strstr(ph[1].desc, "(doc") == NULL && ph[1].review);
+    CHECK(strstr(ph[1].desc, "(doc") == NULL && !ph[1].review);
     CHECK_STR(ph[2].doc, "design");
     CHECK(ph[3].iterative && ph[4].verify && ph[5].optional && ph[6].optional);
     CHECK_STR(ph[3].key, "iterations");
@@ -1525,9 +1557,7 @@ static void test_sdlc(void)
         snprintf(dp, sizeof dp, "rm -rf '%s'", dir);
         CHECK(system(dp) == 0);
     }
-    tplan_confirm(tp); /* analysis checkpoint */
     CHECK(tplan_update(tp, 3, "done", "files decided", err, sizeof err) == 0);
-    tplan_confirm(tp);
     CHECK(tplan_update(tp, 4, "in_progress", NULL, err, sizeof err) == 0);
     tplan_log(tp, "wrote calc.c");
     tplan_log(tp, "wrote Makefile");
@@ -1653,7 +1683,7 @@ static void test_plan_types(void)
     CHECK(np == 8);
     CHECK_STR(ph[1].key, "reproduce");
     CHECK(ph[1].runfail && !ph[1].run && !strcmp(ph[1].doc, "bug"));
-    CHECK(ph[2].review && !strcmp(ph[2].doc, "rootcause"));
+    CHECK(!ph[2].review && !strcmp(ph[2].doc, "rootcause"));
     CHECK(strstr(ph[2].sections, "All occurrences") != NULL);
     CHECK(ph[4].repro && ph[4].run && ph[5].run && ph[6].readcode && ph[7].optional);
     /* research template */
@@ -1726,7 +1756,6 @@ static void test_plan_types(void)
         CHECK(tc_write_file(path, d, strlen(d)) == 0);
     }
     CHECK(tplan_update(tp, 3, "done", "null deref", err, sizeof err) == 0);
-    tplan_confirm(tp);
     CHECK(tplan_update(tp, 4, "in_progress", NULL, err, sizeof err) == 0);
     tplan_log(tp, "edited parse.c");
     tplan_log(tp, "edited lex.c");

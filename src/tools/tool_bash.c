@@ -29,6 +29,84 @@ static void kill_group(pid_t pid)
     waitpid(pid, NULL, 0);
 }
 
+/* background = true: start a program that keeps running (server, GUI app, watcher) and
+   return at once with its pid and log file. Double fork: the program is not our child,
+   so it survives tinycode and leaves no zombie. */
+static int bash_background(const char *cmd, buf_t *out)
+{
+    static int seq = 0;
+    char log[700];
+    int pfd[2], status = 0, i, alive;
+    pid_t pid, gpid = 0;
+    char *text;
+    snprintf(log, sizeof log, "%s/bg-%ld-%d.log", tool_output_dir(), (long)getpid(), ++seq);
+    tc_mkdirs_for(log);
+    if (pipe(pfd) != 0) {
+        buf_printf(out, "Error: pipe failed: %s", strerror(errno));
+        return -1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        buf_printf(out, "Error: fork failed: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        pid_t g;
+        close(pfd[0]);
+        g = fork();
+        if (g == 0) {
+            int devnull = open("/dev/null", O_RDONLY);
+            int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            close(pfd[1]);
+            setsid();
+            signal(SIGINT, SIG_IGN); /* Ctrl-C in tinycode must not stop it */
+            signal(SIGPIPE, SIG_DFL);
+            signal(SIGQUIT, SIG_DFL);
+            if (devnull >= 0) dup2(devnull, 0);
+            if (fd >= 0) {
+                dup2(fd, 1);
+                dup2(fd, 2);
+            }
+            execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+            _exit(127);
+        }
+        if (write(pfd[1], &g, sizeof g) != (ssize_t)sizeof g) _exit(1);
+        _exit(0);
+    }
+    close(pfd[1]);
+    if (read(pfd[0], &gpid, sizeof gpid) != (ssize_t)sizeof gpid) gpid = 0;
+    close(pfd[0]);
+    waitpid(pid, &status, 0);
+    if (gpid <= 0) {
+        buf_puts(out, "Error: could not start the command in the background");
+        return -1;
+    }
+    alive = 1;
+    for (i = 0; i < 15 && alive; i++) { /* 1.5 s: catch a program that dies at once */
+        tc_sleep_ms(100);
+        if (kill(gpid, 0) != 0 && errno == ESRCH) alive = 0;
+    }
+    text = tc_read_file(log, NULL);
+    if (text && strlen(text) > 2000) strcpy(text + 2000, "\n[...]");
+    if (text && *text) {
+        buf_puts(out, text);
+        if (text[strlen(text) - 1] != '\n') buf_putc(out, '\n');
+    }
+    free(text);
+    if (!alive) {
+        buf_printf(out, "[the command ended within 1.5 s - it is NOT running in the background; "
+                        "its output is above and in %s]", log);
+        return -1;
+    }
+    buf_printf(out, "[running in the background, pid %ld; output goes to %s - read that file to "
+                    "see it, stop the program with `kill %ld`]", (long)gpid, log, (long)gpid);
+    return 0;
+}
+
 int tool_bash(const json_value *in, buf_t *out)
 {
     const char *cmd = json_get_str(in, "command", NULL);
@@ -42,6 +120,7 @@ int tool_bash(const json_value *in, buf_t *out)
         buf_puts(out, "Error: missing required string parameter 'command'");
         return -1;
     }
+    if (json_get_bool(in, "background", 0)) return bash_background(cmd, out);
     if (timeout_s <= 0) timeout_s = 120;
     if (timeout_s > 600) timeout_s = 600;
     if (pipe(pfd) != 0) {
@@ -132,7 +211,9 @@ int tool_bash(const json_value *in, buf_t *out)
     if (col.len && col.p[col.len - 1] != '\n') buf_putc(out, '\n');
     buf_free(&col);
     if (timed_out) {
-        buf_printf(out, "[command timed out after %lds and was killed]", timeout_s);
+        buf_printf(out, "[command timed out after %lds and was killed. A program that keeps "
+                        "running (server, GUI app, watcher) needs \"background\": true.]",
+                   timeout_s);
         return -1;
     }
     if (interrupted) {

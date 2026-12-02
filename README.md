@@ -137,7 +137,7 @@ anthropic.model = claude-sonnet-5-5
 # lan.model = muj-model
 ```
 
-Globálně ještě `compact_at = 80`, `plans_dir = plans`, `plan_remind = 6`,
+Globálně ještě `compact_at = 80`, `plans_dir = plans`, `step_budget = 25`,
 `phase_tools = 1`, `step_context = auto`, `repo_map = 1` (viz níže).
 
 Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, `detect_context`
@@ -169,11 +169,15 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   zůstal stejný, ale prefill trval tak dlouho, jako by Ollama počítala celý kontext
   znovu (model se uvolnil z paměti po `OLLAMA_KEEP_ALIVE`, jiný klient, nebo model
   cache neumí znovu použít).
-- **`step_context = auto | fresh | keep`:** po dokončení kroku plánu tinycode
-  konverzaci smaže a začne znovu se zadáním, poslední zprávou modelu a stavem plánu
-  (deník, poznámky, aktuální krok). Souhrn sestaví sám, bez volání modelu. `auto`
-  to dělá u modelů s kontextem do 40k vždy, jinak od 40 % zaplnění. `fresh` vždy,
-  `keep` nikdy.
+- **`step_context = auto | fresh | keep`:** každý krok plánu běží jako samostatná
+  konverzace: tinycode ji před krokem smaže a začne znovu se zadáním a stavem plánu
+  (zprávy z předchozích kroků, deník, aktuální krok). `keep` konverzaci nechává
+  a další krok do ní jen připíše; `auto` a `fresh` se chovají stejně.
+- **`step_budget = 25`:** kolik volání nástrojů smí krok plánu použít, než se tinycode
+  zeptá uživatele (`0` = bez limitu).
+- **`bash` na pozadí:** program, který běží trvale (server, GUI aplikace, watcher), spustí
+  model s `"background": true`. Volání se hned vrátí s PID a souborem s výstupem
+  (`.tinycode/out/bg-*.log`); program běží dál i po skončení tinycode, zastaví se `kill <pid>`.
 - **Zkrácený výstup příkazů:** dlouhý výstup `bash` se zkrátí na začátek, konec
   a řádky s `error`/`warning`/`fail`… i s okolím. Celý výstup se uloží do
   `.tinycode/out/<n>.log` a model dostane jeho cestu. Limit je asi 15 % kontextu
@@ -265,7 +269,8 @@ Příznaky ve šablonách: `(run)` příkaz musí projít, `(run-fail)` příkaz
 reprodukcí), `(repro)` reprodukce musí projít, `(readcode)` přečíst změněné soubory,
 `(sources)` odpovědi se zdrojem, `(doc cesta: sekce)` dokument (cesta s `/` je relativní k
 projektu, `{plan}` = název plánu), `(tools: read, write, bash, web)` skupiny nástrojů
-fáze (bez příznaku: všechny).
+fáze (bez příznaku: všechny), `(auto)` kontrolní příkaz kroku spustí tinycode jako první
+a model volá jen při chybě. `(review)` ze starších šablon se přijme, ale nic nedělá.
 
 **Plány podle SDLC (iterativně, typ feature):** stav plánu drží tinycode, ne model. Výchozí šablona je
 zabudovaná v binárce (není potřeba nic instalovat); přebije ji `~/.tinycode/plan-template.md`
@@ -273,8 +278,8 @@ nebo `.tinycode/plan-template.md` v projektu:
 
 ```
 Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
- ├ Prostředí → Analýza (review, doc) → Návrh (review, doc)
- ├ Iterace 1..n:  Implementace → Build (run) → Test (run) → Code review (readcode)
+ ├ Prostředí → Analýza (doc) → Návrh (doc)
+ ├ Iterace 1..n:  Implementace → Build (run, auto) → Test (run) → Code review (readcode)
  ├ Ověření: každý požadavek proti akceptačnímu kritériu (verify)
  ├ Nasazení?      volitelné
  └ Dokumentace?   volitelné
@@ -287,31 +292,33 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
   a tinycode každou sám rozloží na fáze iterace ze šablony. Každý požadavek musí být
   pokrytý iterací, jinak tinycode plán odmítne.
 - *Kontroly (tvrdé, nezávislé na poctivosti modelu):*
-  - `(run)` – build a test jde uzavřít jen tehdy, když v kroku proběhl příkaz s `exit 0`;
+  - `commands` v `create_plan` (`{"build": "make", "test": "make test"}`) – příkazy podle
+    klíče fáze iterace spouští **tinycode sám**. Build `(auto)` spustí jako první: když
+    projde, krok se uzavře bez jediného volání modelu; když ne, model dostane výpis chyby.
+    Test spustí, až model ohlásí hotovo;
+  - `(run)` bez příkazu v `commands` – krok jde uzavřít jen tehdy, když v něm proběhl příkaz
+    s `exit 0`;
   - `(readcode)` – code review jde uzavřít až po přečtení **všech** souborů změněných
     v iteraci; když model při review něco opraví, musí znovu sestavit/otestovat;
-  - `(verify)` – ověřovací krok jde uzavřít, až má každý požadavek výsledek z
-    `verify_requirement` (verified s důkazem, nebo deferred s důvodem).
+  - `(verify)` – tinycode projde požadavky jeden po druhém. Každý dostane model jako
+    samostatný úkol, ověří ho nástroji a na konci odpoví na otázku „je splněn? YES/NO“.
+    Požadavek s `"manual": true` (posoudí jen člověk – okno se otevře, vypadá to dobře)
+    potvrzuje uživatel.
 - *Dokumenty fází* `(doc název: Sekce; Sekce)`: analýza zapíše `plans/<plán>.analysis.md`
   (*Current state, Relevant files, Constraints and risks*), návrh `plans/<plán>.design.md`
   (*Structure, Files, Interfaces, Requirements coverage*). Fázi nejde uzavřít, dokud dokument
-  neexistuje a nemá všechny sekce. Obsah dostane model při kontrolním bodu, cesty vidí
-  v deníku a code review se odkazuje na návrh. V `plans/<plán>.md` jsou na dokumenty odkazy.
-- *Kontrolní body* `(review)`: po analýze a návrhu model zkontroluje zbývající plán podle
-  zjištění a potvrdí ho (`confirm_plan`); když už nesedí, zablokuje krok (`blocked`)
-  a rozhodneš ty.
-- *Deník:* tinycode u kroku zapisuje čtené/zapsané/upravené soubory a příkazy s výsledkem,
-  model si ukládá zjištění přes `plan_note`. Deník je v plánu a model ho vidí v každém
-  požadavku, takže přežije `/compact` i `/plan resume`.
-- *Provádění:* model vidí jen aktuální krok s kontextem (fáze, požadavky iterace,
-  soubory k review); po `plan_remind` akcích bez aktualizace dostane připomínku a když
-  skončí s otevřenými kroky, tinycode ho pošle dál. Zablokovaný krok běh zastaví.
+  neexistuje a nemá všechny sekce. Cesty vidí model v deníku a code review se odkazuje na
+  návrh. V `plans/<plán>.md` jsou na dokumenty odkazy.
+- *Deník:* tinycode u kroku zapisuje čtené/zapsané/upravené soubory a příkazy s výsledkem
+  a jako poznámku kroku uloží závěrečnou zprávu modelu. Deník je v plánu a model ho vidí
+  v každém požadavku, takže přežije `/compact` i `/plan resume`.
+- *Provádění:* viz **Plány krok po kroku** níže.
 - *Zobrazení:* checklist podle fází a iterací, stav požadavků, `/todo`, stavový řádek.
   Plán je v `plans/<název>.json` (zdroj pravdy) a `plans/<název>.md` (čitelný, s tabulkou
   požadavků a důkazů).
 - *Šablona:* `/plan template` vytvoří `~/.tinycode/plan-template.md` k úpravě
-  (`.tinycode/plan-template.md` pro projekt). Sekce `## Phases` (příznaky `?`, `(review)`,
-  `(iterative)`, `(verify)`) a `## Iteration stages` (`(run)`, `(readcode)`). Šablona bez
+  (`.tinycode/plan-template.md` pro projekt). Sekce `## Phases` (příznaky `?`,
+  `(iterative)`, `(verify)`) a `## Iteration stages` (`(run)`, `(auto)`, `(readcode)`). Šablona bez
   `(iterative)` fáze = jednoduchý plán jen z kroků; bez sekce `## Phases` = volný plán.
 
 **Limit délky odpovědi (`max_tokens`):** výchozí je 32768 pro Ollamu a 32000 pro Anthropic
@@ -334,29 +341,39 @@ pobídne, ať buď jedná, nebo odpoví.
   implementace → sestavení → testy → dokumentace). Každý krok má `phase`, `title`, `detail`
   a `done_when`. Plán bez povinné fáze, se špatným pořadím nebo bez `done_when` tinycode
   odmítne a modelu řekne, co opravit. Fáze s `?` (např. `docs?`) je volitelná.
-- *Schválený plán je pevný:* plánovací a prováděcí režim mají každý vlastní sadu nástrojů.
-  Při plánování jen čtecí nástroje (soubory, web, GitHub) a `choose_plan_type` /
-  `create_plan`; při provádění všechny pracovní nástroje a `update_step`, `plan_note`,
-  `verify_requirement`, `confirm_plan`. Nástroje na změnu plánu model při provádění nemá –
-  plán mění jen uživatel (`/todo`). Přeskočit krok smí model jen s tvým souhlasem (zeptá se
-  „Allow skipping step N?“, neinteraktivně se odmítne). Sady se přepínají jen při vstupu do
-  `/plan` a při schválení, kdy se mění i system prompt, takže to nestojí žádný prefill navíc.
-- *Po schválení* tinycode zahodí plánovací konverzaci (průzkum, návrhy) a provádění začne
-  jen z úkolu a plánu – prefill při přechodu je pak krátký (`step_context = keep` to vypne).
-- *Provádění:* model vidí v každém požadavku jen aktuální krok s detailem a podmínkou;
-  stav mění nástrojem `update_step` (`done` vyžaduje důkaz v `note`). Rozpracovaný smí být
-  jen jeden krok.
-- *Připomínky:* po `plan_remind` (výchozí 6) akcích bez aktualizace plánu dostane model
-  připomínku aktuálního kroku; když skončí s otevřenými kroky, tinycode ho popostrčí dál
-  (max `goal_max_turns` kol). Zablokovaný krok (`blocked`) běh zastaví.
-- *Kontrolní body:* fáze označená v šabloně `(review)` (výchozí: analýza a návrh) končí
-  kontrolou. Než model smí začít další krok, musí zbývající kroky porovnat se zjištěními
-  a zavolat `confirm_plan` se zdůvodněním, proč plán dál platí. Když neplatí, použije
-  `update_step blocked` a rozhodneš ty.
+- *Schválený plán je pevný a řídí ho tinycode:* plánovací a prováděcí režim mají každý
+  vlastní sadu nástrojů. Při plánování jen čtecí nástroje (soubory, web, GitHub)
+  a `choose_plan_type` / `create_plan`; při provádění všechny pracovní nástroje a jediný
+  plánový nástroj `ask_user`. Model nemá čím plán měnit ani čím kroky odškrtávat – plán mění
+  jen uživatel (`/todo`). Sady se přepínají jen při vstupu do `/plan` a při schválení, kdy se
+  mění i system prompt, takže to nestojí žádný prefill navíc.
+- *Krok = samostatná konverzace:* po schválení tinycode zahodí plánovací konverzaci a dává
+  modelu kroky po jednom, každý s čistým kontextem: zadání, stav plánu, zprávy předchozích
+  kroků a aktuální krok (`step_context = keep` nechává konverzaci běžet dál). Krok končí
+  tím, že model přestane volat nástroje a napíše zprávu, co udělal a zjistil. Zprávu
+  tinycode uloží jako poznámku kroku – další kroky vidí jen ji a deník.
+- *Uzavření kroku rozhoduje tinycode,* v tomto pořadí:
+  1. kontrolní příkaz kroku (`check` u kroku, nebo `commands` podle fáze) spustí sám;
+     neprojde-li, model dostane výpis a pracuje dál;
+  2. krok bez příkazu: modelu položí jednu otázku bez nástrojů – „je krok opravdu hotový?
+     YES/NO“. Na NE ho pošle zpět do práce;
+  3. podmínky šablony (dokument fáze, úspěšný příkaz, přečtené soubory, reprodukce);
+  4. `user_check` u kroku: otázka pro uživatele, kterou umí posoudit jen člověk („Otevřelo
+     se okno aplikace?“). Odpověď „ne“ s popisem jde modelu jako zadání opravy.
+- *Rozpočet kroku:* krok smí použít `step_budget` volání nástrojů (výchozí 25). Když je
+  vyčerpá, nebo když ho tinycode ani na třetí zprávu neumí uzavřít, rozhodne uživatel:
+  pokračovat, označit jako hotový, přeskočit, nebo plán pozastavit. Neinteraktivně (`-p`)
+  se plán pozastaví. Žádné textové připomínky ani detekce opakování – smyčka skončí
+  otázkou na tebe.
+- *`ask_user`:* když model potřebuje rozhodnutí, údaj nebo přístup, zeptá se a tinycode ti
+  otázku rovnou položí. Bez odpovědi se krok zablokuje a plán se pozastaví.
+- *Pozastavený plán:* napiš zprávu – jde modelu k aktuálnímu kroku a plán pokračuje – nebo
+  `/plan resume`. Plán se pozastaví i tehdy, když modelu nepovolíš příkaz. `/plan load`
+  plán jen načte (pro `/todo`).
 - *Deník:* tinycode u aktuálního kroku sám zapisuje, co model udělal (čtené, zapsané a upravené
-  soubory, spuštěné příkazy s výsledkem), a model si ukládá důležitá zjištění nástrojem
-  `plan_note`. Deník je v plánu (`.json`, `.md`) a model ho vidí v každém požadavku, takže
-  po `/compact` nebo `/plan resume` ví, co se udělalo a proč, bez ohledu na velikost kontextu.
+  soubory, spuštěné příkazy s výsledkem), a ukládá zprávy kroků. Deník je v plánu (`.json`,
+  `.md`) a model ho vidí v každém požadavku, takže po `/compact` nebo `/plan resume` ví, co
+  se udělalo a proč, bez ohledu na velikost kontextu.
 - *Zobrazení:* checklist seskupený podle fází po každé změně, `/todo`, a ve stavovém řádku
   `plan 3/9: <krok>`. Plán se ukládá po každé změně (`.json` je zdroj pravdy, `.md` pro čtení)
   a přežije `/compact` i restart.

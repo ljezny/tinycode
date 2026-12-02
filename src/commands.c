@@ -29,6 +29,7 @@ static void print_help(void)
     printf("  /plan <task>             structured plan (read-only), approve, then step-by-step execution\n");
     printf("  /plan, /plan off         toggle / leave plan mode\n");
     printf("  /plan resume [name]      load a saved plan (default: latest) and continue it\n");
+    printf("  /plan load [name]        load a saved plan without running it (then /todo, /plan resume)\n");
     printf("  /plan [type] <task>      type: feature, bug, research, refactor (default: model picks)\n");
     printf("  /plan types              list plan types;  /plan template [type]  edit a template\n");
     printf("  /todo                    show the plan;  /todo done|undo|skip <n> [note], /todo add <title>\n");
@@ -305,8 +306,12 @@ int command_run(agent_t *a, const char *line)
                 printf("plan is already complete\n");
                 return CMD_OK;
             }
-            rc = agent_user_turn(a, "Continue executing the plan from the current step.");
+            rc = agent_plan_continue(a);
             return rc == 0 ? CMD_OK : CMD_ERROR;
+        } else if (!strncmp(arg, "load", 4) && (arg[4] == 0 || arg[4] == ' ')) {
+            const char *name = arg + 4;
+            while (*name == ' ') name++;
+            return agent_plan_load(a, name) == 0 ? CMD_OK : CMD_ERROR;
         } else if (!strcmp(arg, "types")) {
             buf_t cat;
             buf_init(&cat);

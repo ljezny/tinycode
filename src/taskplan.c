@@ -17,12 +17,17 @@ static const char *DEFAULT_TEMPLATE =
     "requirements (create_plan \"requirements\": id, text and a testable acceptance\n"
     "criterion); put unclear points into \"questions\" - the user answers them before the\n"
     "plan is approved. Then the phases below run in this order. A phase marked `?` is\n"
-    "optional. `(review)` ends the phase with a checkpoint where the remaining plan is\n"
-    "reviewed. `(iterative)`: the phase consists of the create_plan \"iterations\"; tinycode\n"
+    "optional. `(iterative)`: the phase consists of the create_plan \"iterations\"; tinycode\n"
     "expands every iteration into the iteration stages below. `(verify)`: tinycode adds a\n"
     "step that checks every requirement against its acceptance criterion. `(doc name: A; B)`:\n"
     "the phase writes the document plans/<plan>.<name>.md with the sections \"## A\", \"## B\".\n"
     "`(tools: read, write, bash, web)`: tool groups available in the phase (default: all).\n"
+    "`(run)`: the step needs a command that succeeds. Give the project's commands in\n"
+    "create_plan \"commands\" ({\"build\": \"make\", \"test\": \"make test\"}): tinycode runs them\n"
+    "itself to check the build and test steps. `(auto)`: tinycode runs that command first\n"
+    "and calls you only when it fails.\n"
+    "A requirement only a person can judge (it looks right, the app window opens) gets\n"
+    "\"manual\": true - tinycode asks the user instead of you.\n"
     "\n"
     "## Phases\n"
     "- environment: Environment check - verify the tools the task needs (compiler, build\n"
@@ -30,10 +35,10 @@ static const char *DEFAULT_TEMPLATE =
     "  too, if the project uses one (uncommitted changes, current branch). (tools: read, bash)\n"
     "- analysis: Analysis of the current state - inspect the project in depth: layout,\n"
     "  relevant code, build system, conventions, existing tests. For a new project confirm\n"
-    "  the directory is empty. (review) (doc analysis: Current state; Relevant files;\n"
+    "  the directory is empty. (doc analysis: Current state; Relevant files;\n"
     "  Constraints and risks)\n"
     "- design: Solution design - files, modules, data structures and interfaces, and which\n"
-    "  requirement each part covers. (review) (doc design: Structure; Files; Interfaces;\n"
+    "  requirement each part covers. (doc design: Structure; Files; Interfaces;\n"
     "  Requirements coverage)\n"
     "- iterations: Iterations - every iteration becomes 4 steps (implement, build, test,\n"
     "  review), so keep them few: a small change (one or two files) is ONE iteration that\n"
@@ -50,7 +55,7 @@ static const char *DEFAULT_TEMPLATE =
     "## Iteration stages\n"
     "- implement: Implement - write the code for the iteration's requirements.\n"
     "  (tools: read, write, bash)\n"
-    "- build: Build - build the program and fix all errors and warnings. (run)\n"
+    "- build: Build - build the program and fix all errors and warnings. (run) (auto)\n"
     "  (tools: read, write, bash)\n"
     "- test: Test - add or extend tests for the iteration's requirements and run them\n"
     "  until they pass. (run) (tools: read, write, bash)\n"
@@ -73,7 +78,7 @@ static const char *BUGFIX_TEMPLATE =
     "test and review the change. Requirements (optional): the expected behaviour.\n"
     "Flags: `(run-fail)` a command must FAIL in this phase - it becomes the reproduction;\n"
     "`(repro)` the same reproduction command must now PASS; `(run)` a command must pass;\n"
-    "`(readcode)` read every changed file; `(review)` checkpoint; `(doc name: sections)`.\n"
+    "`(readcode)` read every changed file; `(doc name: sections)`.\n"
     "\n"
     "## Phases\n"
     "- environment: Environment check - tools needed to build and run the project. Look at\n"
@@ -84,7 +89,7 @@ static const char *BUGFIX_TEMPLATE =
     "  command is the reproduction; keep it exactly. (run-fail) (doc bug: Symptom; Expected\n"
     "  behaviour; Reproduction) (tools: read, write, bash)\n"
     "- rootcause: Root cause - find WHY it happens, not just where it shows. Then search the\n"
-    "  whole code base (grep, glob) for every other place with the same defect. (review)\n"
+    "  whole code base (grep, glob) for every other place with the same defect.\n"
     "  (doc rootcause: Root cause; All occurrences; Fix strategy)\n"
     "- fix: Fix - change the code at the root cause and at every occurrence; keep the change\n"
     "  minimal and do not refactor unrelated code. (tools: read, write, bash)\n"
@@ -109,7 +114,7 @@ static const char *RESEARCH_TEMPLATE =
     "question as a requirement (id Q1, Q2...; text = the question; acceptance = what a good\n"
     "answer must contain). Results go to the folder research/<plan>/: REPORT.md plus the\n"
     "downloaded files in research/<plan>/sources/ (use the download tool).\n"
-    "Flags: `(review)` checkpoint; `(doc path: sections)`; `(verify)` every question must be\n"
+    "Flags: `(doc path: sections)`; `(verify)` every question must be\n"
     "answered; `(sources)` every answer must cite a source (URL or repo/path).\n"
     "\n"
     "## Phases\n"
@@ -118,7 +123,7 @@ static const char *RESEARCH_TEMPLATE =
     "- sources: Sources - search (web_search, github_search_code, github_search_repos,\n"
     "  web_fetch, the\n"
     "  local code) and read the most relevant sources; download important files into\n"
-    "  research/{plan}/sources/ with download. Record each source with plan_note. (review)\n"
+    "  research/{plan}/sources/ with download. List every source (URL or path) in the step's report.\n"
     "- analysis: Analysis - compare the sources, check claims against each other and against\n"
     "  real code; note disagreements and uncertainty.\n"
     "- report: Report - write the report. (doc research/{plan}/REPORT.md: Summary; Questions\n"
@@ -143,7 +148,7 @@ static const char *REFACTOR_TEMPLATE =
     "  pass. If the affected code has no tests, write characterization tests first and\n"
     "  make them pass. (run) (tools: read, write, bash)\n"
     "- analysis: Analysis - current structure, its problems, dependencies and every caller\n"
-    "  of the code to change. (review) (doc refactor: Current structure; Problems; Target\n"
+    "  of the code to change. (doc refactor: Current structure; Problems; Target\n"
     "  structure; Risks)\n"
     "- iterations: Iterations - small behaviour-preserving steps; each builds and passes all\n"
     "  tests. (iterative)\n"
@@ -154,7 +159,7 @@ static const char *REFACTOR_TEMPLATE =
     "## Iteration stages\n"
     "- change: Change - one small structural change (move, extract, rename, split).\n"
     "  (tools: read, write, bash)\n"
-    "- build: Build - build, no new warnings. (run) (tools: read, write, bash)\n"
+    "- build: Build - build, no new warnings. (run) (auto) (tools: read, write, bash)\n"
     "- test: Test - the FULL test suite passes, not only new tests. (run) (tools: read, write, bash)\n"
     "- review: Code review - read the changed files: behaviour unchanged, no leftovers, names\n"
     "  consistent. (readcode) (tools: read, write, bash)\n";
@@ -166,6 +171,9 @@ static const char *TASK_TEMPLATE =
     "install or update something, deploy, configure, run a script or a migration. No\n"
     "requirements, design or iterations - just a few concrete steps (usually 2-6 in total).\n"
     "Flags: `(run)` the phase needs a command that succeeds (exit 0).\n"
+    "A step may carry \"check\": a command tinycode runs itself when the step is finished\n"
+    "(exit 0 = done), and \"user_check\": a question tinycode asks the user when only a person\n"
+    "can judge the result (the window opened, it looks right).\n"
     "\n"
     "## Phases\n"
     "- check: Preconditions - find out what the task depends on before acting: how the\n"
@@ -183,8 +191,10 @@ static const char *TASK_TEMPLATE =
     "- Steps name the exact commands they will run.\n"
     "- Actions that are hard to undo or leave the machine (push, deploy, delete, publish)\n"
     "  are spelled out in the step detail: what, where, which branch or target.\n"
-    "- A program that keeps running (server, GUI, watcher) must not block: run it with a\n"
-    "  time limit or in the background, check its output, then stop it.\n"
+    "- A program that keeps running (server, GUI, watcher) must not block: start it in the\n"
+    "  background (`cmd > log 2>&1 &`, or `open` for a GUI app), check the process or its\n"
+    "  log with a second command, and give the step a user_check when only the user can see\n"
+    "  that it works.\n"
     "- If the task turns out to be a real bug fix or new feature, say so in 'questions'\n"
     "  and suggest that plan type instead.\n";
 
@@ -400,6 +410,7 @@ static void take_flags(char *line, phase_t *ph)
     if (strip_flag(line, "(iterative)")) ph->iterative = 1;
     if (strip_flag(line, "(verify)")) ph->verify = 1;
     if (strip_flag(line, "(run)")) ph->run = 1;
+    if (strip_flag(line, "(auto)")) ph->autorun = 1;
     if (strip_flag(line, "(readcode)")) ph->readcode = 1;
     if (strip_flag(line, "(run-fail)")) ph->runfail = 1;
     if (strip_flag(line, "(repro)")) ph->repro = 1;
@@ -640,6 +651,8 @@ static void step_free(step_t *s)
     free(s->done_when);
     free(s->note);
     free(s->log);
+    free(s->check);
+    free(s->ask);
     memset(s, 0, sizeof *s);
 }
 
@@ -654,7 +667,6 @@ void tplan_free(tplan_t *tp)
         free(tp->reqs[i].evidence);
     }
     for (i = 0; i < tp->niters; i++) free(tp->iter_titles[i]);
-    json_free(tp->snapshot);
     free(tp->notes);
     free(tp->title);
     free(tp->task);
@@ -714,6 +726,9 @@ static int set_step(step_t *st, int id, const json_value *in, char *err, size_t 
     st->done_when = trimdup(dw);
     st->note = xstrdup("");
     st->status = STEP_PENDING;
+    if (*json_get_str(in, "check", "")) st->check = trimdup(json_get_str(in, "check", ""));
+    if (*json_get_str(in, "user_check", ""))
+        st->ask = trimdup(json_get_str(in, "user_check", ""));
     return 0;
 }
 
@@ -776,6 +791,7 @@ static int parse_reqs(tplan_t *tp, const json_value *arr, int required, char *er
         q->acceptance = trimdup(acc);
         q->evidence = xstrdup("");
         q->status = REQ_PENDING;
+        q->manual = json_get_bool(r, "manual", 0);
         tp->nreq++;
     }
     return 0;
@@ -829,7 +845,7 @@ static void fill_step(step_t *st, const char *phase, const char *title, const ch
 
 /* Expand one iteration into its stage steps; returns the number added or -1. */
 static int expand_iteration(tplan_t *tp, const char *phase, int iter, const json_value *it,
-                            const char *covers, step_t *dst, int room)
+                            const char *covers, const json_value *cmds, step_t *dst, int room)
 {
     int k, n = 0;
     const char *ititle = json_get_str(it, "title", "Iteration");
@@ -840,6 +856,7 @@ static int expand_iteration(tplan_t *tp, const char *phase, int iter, const json
         const phase_t *sg = &tp->stages[k];
         char title[300], dw[600];
         const char *detail = "";
+        const char *cmd = cmds && cmds->type == JSON_OBJECT ? json_get_str(cmds, sg->key, "") : "";
         if (n >= room) return -1;
         snprintf(title, sizeof title, "%s: %s", sg->title, ititle);
         if (k == 0) {
@@ -858,7 +875,10 @@ static int expand_iteration(tplan_t *tp, const char *phase, int iter, const json
         } else {
             snprintf(dw, sizeof dw, "%s done for %s", sg->title, covers);
         }
+        if (*cmd && k > 0 && !sg->readcode)
+            snprintf(dw, sizeof dw, "`%s` exits 0 (tinycode runs it)", cmd);
         fill_step(&dst[n], phase, title, detail, dw);
+        if (*cmd) dst[n].check = trimdup(cmd);
         dst[n].iter = iter;
         tc_strlcpy(dst[n].stage, sg->key, sizeof dst[n].stage);
         tc_strlcpy(dst[n].covers, covers, sizeof dst[n].covers);
@@ -1091,7 +1111,8 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
             if (ph->iterative) {
                 int it = 0;
                 for (s = iters->u.kids.head; s; s = s->next) {
-                    int added = expand_iteration(tp, ph->key, it + 1, s, covers[it], out + no,
+                    int added = expand_iteration(tp, ph->key, it + 1, s, covers[it],
+                                                 json_get(in, "commands"), out + no,
                                                  TPLAN_MAX_STEPS - no);
                     if (added < 0) {
                         snprintf(err, errlen, "The plan is too big (max %d steps). Use fewer "
@@ -1104,9 +1125,9 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
             } else if (ph->verify) {
                 if (no >= TPLAN_MAX_STEPS) goto toobig;
                 fill_step(&out[no++], ph->key, "Verify requirements against acceptance criteria",
-                          "Run the acceptance check of every requirement and record each result "
-                          "with verify_requirement.",
-                          "every requirement is verified or deferred (verify_requirement)");
+                          "tinycode goes through the requirements one by one; each is checked "
+                          "against its acceptance criterion.",
+                          "every requirement is verified");
             } else {
                 for (j = 0; j < nt; j++) {
                     if (strcmp(tmp[j].phase, ph->key) != 0 || !tmp[j].title) continue;
@@ -1115,6 +1136,15 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
                     tmp[j].title = NULL; /* moved */
                 }
             }
+        }
+    }
+    {   /* "commands": {"<phase key>": "cmd"} checks the last step of that phase */
+        const json_value *cmds = json_get(in, "commands");
+        for (i = no - 1; i >= 0 && cmds && cmds->type == JSON_OBJECT; i--) {
+            const char *cmd = json_get_str(cmds, out[i].phase, "");
+            if (out[i].stage[0] || out[i].check || !*cmd) continue;
+            if (i + 1 < no && !strcmp(out[i + 1].phase, out[i].phase)) continue;
+            out[i].check = trimdup(cmd);
         }
     }
     /* commit */
@@ -1169,6 +1199,8 @@ json_value *tplan_to_json(const tplan_t *tp)
         if (s->iter) json_set(o, "iter", json_number(s->iter));
         if (s->stage[0]) json_set(o, "stage", json_string(s->stage));
         if (s->covers[0]) json_set(o, "covers", json_string(s->covers));
+        if (s->check && *s->check) json_set(o, "check", json_string(s->check));
+        if (s->ask && *s->ask) json_set(o, "user_check", json_string(s->ask));
         json_push(arr, o);
     }
     json_set(j, "steps", arr);
@@ -1183,6 +1215,7 @@ json_value *tplan_to_json(const tplan_t *tp)
             json_set(o, "acceptance", json_string(q->acceptance));
             json_set(o, "status", json_string(rs[q->status]));
             json_set(o, "evidence", json_string(q->evidence));
+            if (q->manual) json_set(o, "manual", json_bool(1));
             json_push(ra, o);
         }
         json_set(j, "requirements", ra);
@@ -1200,6 +1233,7 @@ json_value *tplan_to_json(const tplan_t *tp)
             json_set(o, "title", json_string(tp->stages[i].title));
             json_set(o, "desc", json_string(tp->stages[i].desc));
             if (tp->stages[i].run) json_set(o, "run", json_bool(1));
+            if (tp->stages[i].autorun) json_set(o, "auto", json_bool(1));
             if (tp->stages[i].readcode) json_set(o, "readcode", json_bool(1));
             if (tp->stages[i].tools[0]) json_set(o, "tools", json_string(tp->stages[i].tools));
             json_push(sa, o);
@@ -1232,12 +1266,6 @@ json_value *tplan_to_json(const tplan_t *tp)
         }
         json_set(j, "phases", ph);
     }
-    if (tp->review_pending) {
-        json_value *r = json_object();
-        json_set(r, "phase", json_string(tp->review_phase));
-        json_set(r, "snapshot", tp->snapshot ? json_clone(tp->snapshot) : json_array());
-        json_set(j, "review", r);
-    }
     return j;
 }
 
@@ -1266,6 +1294,9 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         st->iter = (int)json_get_num(s, "iter", 0);
         tc_strlcpy(st->stage, json_get_str(s, "stage", ""), sizeof st->stage);
         tc_strlcpy(st->covers, json_get_str(s, "covers", ""), sizeof st->covers);
+        if (*json_get_str(s, "check", "")) st->check = xstrdup(json_get_str(s, "check", ""));
+        if (*json_get_str(s, "user_check", ""))
+            st->ask = xstrdup(json_get_str(s, "user_check", ""));
         status = tplan_status_parse(json_get_str(s, "status", "pending"));
         st->status = status < 0 ? STEP_PENDING : status;
         if (st->id > maxid) maxid = st->id;
@@ -1299,6 +1330,7 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         tc_strlcpy(ph->title, json_get_str(s, "title", ""), sizeof ph->title);
         tc_strlcpy(ph->desc, json_get_str(s, "desc", ""), sizeof ph->desc);
         ph->run = json_get_bool(s, "run", 0);
+        ph->autorun = json_get_bool(s, "auto", 0);
         ph->readcode = json_get_bool(s, "readcode", 0);
         tc_strlcpy(ph->tools, json_get_str(s, "tools", ""), sizeof ph->tools);
     }
@@ -1313,16 +1345,11 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         q->evidence = xstrdup(json_get_str(s, "evidence", ""));
         q->status = !strcmp(st, "verified") ? REQ_VERIFIED : !strcmp(st, "failed") ? REQ_FAILED
                     : !strcmp(st, "deferred") ? REQ_DEFERRED : REQ_PENDING;
+        q->manual = json_get_bool(s, "manual", 0);
     }
     for (s = json_get(j, "iterations") ? json_get(j, "iterations")->u.kids.head : NULL;
          s && tp->niters < TPLAN_MAX_ITERS; s = s->next)
         tp->iter_titles[tp->niters++] = xstrdup(json_str(s, ""));
-    if (json_get(j, "review")) {
-        const json_value *r = json_get(j, "review");
-        tp->review_pending = 1;
-        tc_strlcpy(tp->review_phase, json_get_str(r, "phase", ""), sizeof tp->review_phase);
-        tp->snapshot = json_get(r, "snapshot") ? json_clone(json_get(r, "snapshot")) : json_array();
-    }
     if (tp->n == 0) {
         snprintf(err, errlen, "plan has no steps");
         tplan_free(tp);
@@ -1449,42 +1476,6 @@ step_t *tplan_blocked(tplan_t *tp)
     return NULL;
 }
 
-static json_value *open_steps_json(const tplan_t *tp)
-{
-    json_value *arr = json_array();
-    int i;
-    for (i = 0; i < tp->n; i++) {
-        const step_t *s = &tp->steps[i];
-        json_value *o;
-        if (s->status != STEP_PENDING && s->status != STEP_ACTIVE) continue;
-        o = json_object();
-        json_set(o, "id", json_number(s->id));
-        json_set(o, "phase", json_string(s->phase));
-        json_set(o, "title", json_string(s->title));
-        json_set(o, "detail", json_string(s->detail));
-        json_set(o, "done_when", json_string(s->done_when));
-        json_push(arr, o);
-    }
-    return arr;
-}
-
-/* Last step of a (review) phase finished: start a checkpoint. */
-static void maybe_start_review(tplan_t *tp, const step_t *s)
-{
-    int pi = phase_index(tp, s->phase), i;
-    if (pi < 0 || !tp->phases[pi].review || tp->review_pending) return;
-    if (s->status != STEP_DONE && s->status != STEP_SKIPPED) return;
-    for (i = 0; i < tp->n; i++)
-        if (strcmp(tp->steps[i].phase, s->phase) == 0 &&
-            (tp->steps[i].status == STEP_PENDING || tp->steps[i].status == STEP_ACTIVE))
-            return; /* phase not finished yet */
-    if (!tplan_is_open(tp)) return;
-    tp->review_pending = 1;
-    tc_strlcpy(tp->review_phase, s->phase, sizeof tp->review_phase);
-    json_free(tp->snapshot);
-    tp->snapshot = open_steps_json(tp);
-}
-
 /* Append a line to a newline-separated journal, keeping at most max bytes
    (oldest lines are dropped). */
 static void journal_append(char **j, const char *line, size_t max)
@@ -1533,58 +1524,6 @@ void tplan_note(tplan_t *tp, const char *text)
     for (p = text; *p; p++) buf_putc(&b, *p == '\n' ? ' ' : *p);
     journal_append(&tp->notes, b.p, 6000);
     buf_free(&b);
-}
-
-void tplan_confirm(tplan_t *tp)
-{
-    tp->review_pending = 0;
-    tp->review_phase[0] = 0;
-    json_free(tp->snapshot);
-    tp->snapshot = NULL;
-}
-
-int tplan_diff(const tplan_t *tp, buf_t *out)
-{
-    int n = 0, i;
-    const json_value *o;
-    if (!tp->snapshot) return 0;
-    for (i = 0; i < tp->n; i++) { /* added / changed / skipped */
-        const step_t *s = &tp->steps[i];
-        const json_value *old = NULL;
-        for (o = tp->snapshot->u.kids.head; o; o = o->next)
-            if ((int)json_get_num(o, "id", -1) == s->id) old = o;
-        if (!old) {
-            if (s->status == STEP_PENDING || s->status == STEP_ACTIVE) {
-                buf_printf(out, "  + %d. %s (done when: %s)\n", s->id, s->title, s->done_when);
-                n++;
-            }
-            continue;
-        }
-        if (s->status == STEP_SKIPPED) {
-            buf_printf(out, "  - %d. %s (skipped: %s)\n", s->id, s->title, s->note);
-            n++;
-        } else if (strcmp(json_get_str(old, "title", ""), s->title) ||
-                   strcmp(json_get_str(old, "detail", ""), s->detail) ||
-                   strcmp(json_get_str(old, "done_when", ""), s->done_when)) {
-            buf_printf(out, "  ~ %d. %s", s->id, s->title);
-            if (strcmp(json_get_str(old, "title", ""), s->title))
-                buf_printf(out, " (was: %s)", json_get_str(old, "title", ""));
-            if (strcmp(json_get_str(old, "done_when", ""), s->done_when))
-                buf_printf(out, " [done when: %s]", s->done_when);
-            buf_putc(out, '\n');
-            n++;
-        }
-    }
-    for (o = tp->snapshot->u.kids.head; o; o = o->next) { /* removed by revise_plan */
-        int id = (int)json_get_num(o, "id", -1), found = 0;
-        for (i = 0; i < tp->n; i++)
-            if (tp->steps[i].id == id) found = 1;
-        if (!found) {
-            buf_printf(out, "  - %d. %s (removed)\n", id, json_get_str(o, "title", ""));
-            n++;
-        }
-    }
-    return n;
 }
 
 static int is_gen_phase(const tplan_t *tp, const char *phase, int *iterative)
@@ -1688,7 +1627,7 @@ int tplan_revise(tplan_t *tp, const json_value *in, char *err, size_t errlen)
         }
         if (parse_covers(tp, json_get(s, "covers"), cov, sizeof cov, it - maxiter, err, errlen))
             goto done;
-        added = expand_iteration(tp, tp->phases[iterphase].key, it, s, cov, add + na,
+        added = expand_iteration(tp, tp->phases[iterphase].key, it, s, cov, NULL, add + na,
                                  TPLAN_MAX_STEPS - nk - na);
         if (added < 0) goto toobig;
         na += added;
@@ -1918,9 +1857,7 @@ static int done_check(tplan_t *tp, const step_t *s, char *err, size_t errlen)
                 buf_printf(&m, " %s (%s)", tp->reqs[i].id,
                            tp->reqs[i].status == REQ_FAILED ? "failed" : "not verified");
         if (m.len) {
-            snprintf(err, errlen, "Not all requirements are verified:%s. Check each one against "
-                     "its acceptance criterion and call verify_requirement (verified with "
-                     "evidence, or deferred with a reason). Fix failed ones first.", m.p);
+            snprintf(err, errlen, "Not all requirements are verified:%s.", m.p);
             buf_free(&m);
             return -1;
         }
@@ -2109,22 +2046,13 @@ int tplan_update(tplan_t *tp, int id, const char *status, const char *note,
         return -1;
     }
     if (st == STEP_DONE && done_check(tp, s, err, errlen) != 0) return -1;
-    if (tp->review_pending && (st == STEP_ACTIVE || st == STEP_DONE) &&
-        strcmp(s->phase, tp->review_phase) != 0) {
-        snprintf(err, errlen,
-                 "Checkpoint after phase \"%s\": check the remaining steps against your "
-                 "findings first and call confirm_plan (or update_step blocked if the plan no "
-                 "longer fits). Only after that continue with step %d.", tp->review_phase,
-                 s->id);
-        return -1;
-    }
     if (st == STEP_ACTIVE) {
         for (i = 0; i < tp->n; i++) {
             cur = &tp->steps[i];
             if (cur != s && cur->status == STEP_ACTIVE) {
                 snprintf(err, errlen,
-                         "Step %d (\"%s\") is still in progress. Finish it first: call "
-                         "update_step with status done (with evidence), skipped or blocked.",
+                         "Step %d (\"%s\") is still in progress. Finish it first (done with "
+                         "evidence, skipped or blocked).",
                          cur->id, cur->title);
                 return -1;
             }
@@ -2133,7 +2061,6 @@ int tplan_update(tplan_t *tp, int id, const char *status, const char *note,
     s->status = st;
     free(s->note);
     s->note = xstrdup(note);
-    maybe_start_review(tp, s);
     return 0;
 }
 
@@ -2281,8 +2208,8 @@ void tplan_render_md(const tplan_t *tp, buf_t *out)
         buf_printf(out, "## Requirements (%d/%d verified)\n\n", tplan_reqs_verified(tp), tp->nreq);
         for (i = 0; i < tp->nreq; i++) {
             const req_t *q = &tp->reqs[i];
-            buf_printf(out, "- %s **%s** %s\n  - Acceptance: %s\n", req_mark(q->status), q->id,
-                       q->text, q->acceptance);
+            buf_printf(out, "- %s **%s** %s\n  - Acceptance: %s%s\n", req_mark(q->status), q->id,
+                       q->text, q->acceptance, q->manual ? " (checked by the user)" : "");
             if (*q->evidence) buf_printf(out, "  - Evidence: %s\n", q->evidence);
         }
         buf_puts(out, "\n");
@@ -2296,6 +2223,8 @@ void tplan_render_md(const tplan_t *tp, buf_t *out)
         buf_printf(out, "- %s **%d. %s**\n", mark_md(s->status), s->id, s->title);
         if (*s->detail) buf_printf(out, "  - %s\n", s->detail);
         buf_printf(out, "  - Done when: %s\n", s->done_when);
+        if (s->check && *s->check) buf_printf(out, "  - Check (run by tinycode): `%s`\n", s->check);
+        if (s->ask && *s->ask) buf_printf(out, "  - User check: %s\n", s->ask);
         if (*s->note) buf_printf(out, "  - Note: %s\n", s->note);
         if (s->log && *s->log) {
             const char *l = s->log;
@@ -2340,8 +2269,7 @@ void tplan_render_term(const tplan_t *tp, buf_t *out, int detailed)
     if (tp->nreq)
         buf_printf(out, "%s  requirements %d/%d verified%s", c_dim(), tplan_reqs_verified(tp),
                    tp->nreq, c_reset());
-    buf_printf(out, "%s%s%s\n", c_yellow(),
-               tp->review_pending ? "  checkpoint: reviewing the remaining steps" : "", c_reset());
+    buf_puts(out, "\n");
     if (detailed) {
         for (i = 0; i < tp->nreq; i++) {
             const req_t *q = &tp->reqs[i];
@@ -2373,6 +2301,11 @@ void tplan_render_term(const tplan_t *tp, buf_t *out, int detailed)
             const char *ind = s->phase[0] ? "          " : "        ";
             if (*s->detail) buf_printf(out, "%s%s%s%s\n", ind, c_dim(), s->detail, c_reset());
             buf_printf(out, "%s%sdone when: %s%s\n", ind, c_dim(), s->done_when, c_reset());
+            if (s->check && *s->check)
+                buf_printf(out, "%s%scheck (run by tinycode): %s%s\n", ind, c_dim(), s->check,
+                           c_reset());
+            if (s->ask && *s->ask)
+                buf_printf(out, "%s%suser check: %s%s\n", ind, c_dim(), s->ask, c_reset());
             if (*s->note) buf_printf(out, "%s%snote: %s%s\n", ind, c_dim(), s->note, c_reset());
             if (s->log && *s->log) {
                 const char *l = s->log;
@@ -2422,7 +2355,17 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
             if (!any) buf_puts(out, "\n<journal>\n");
             any = 1;
             buf_printf(out, "%d. %s", s->id, s->title);
-            if (*s->note) buf_printf(out, " - %s", s->note);
+            if (*s->note) {
+                /* the reports of the last steps in full, older ones shortened */
+                int later = 0, k;
+                for (k = i + 1; k < tp->n; k++)
+                    if (tp->steps[k].status == STEP_DONE || tp->steps[k].status == STEP_SKIPPED)
+                        later++;
+                if (later >= 4 && strlen(s->note) > 300)
+                    buf_printf(out, " - %.300s...", s->note);
+                else
+                    buf_printf(out, " - %s", s->note);
+            }
             if (s->log && *s->log) {
                 /* done steps: last 6 entries; the active step: everything */
                 const char *start = s->log;
@@ -2458,31 +2401,7 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
         }
         if (any) buf_puts(out, "</journal>\n");
     }
-    if (tp->review_pending) {
-        buf_printf(out, "\nCHECKPOINT after phase \"%s\". Findings recorded in this phase:\n",
-                   phase_title(tp, tp->review_phase));
-        for (i = 0; i < tp->n; i++)
-            if (strcmp(tp->steps[i].phase, tp->review_phase) == 0 && *tp->steps[i].note)
-                buf_printf(out, "- %d. %s: %s\n", tp->steps[i].id, tp->steps[i].title,
-                           tp->steps[i].note);
-        {
-            int rp = phase_index(tp, tp->review_phase);
-            char path[1100];
-            char *doc;
-            tplan_doc_path(tp, rp >= 0 ? &tp->phases[rp] : NULL, path, sizeof path);
-            doc = path[0] ? tc_read_file(path, NULL) : NULL;
-            if (doc) {
-                if (strlen(doc) > 6000) strcpy(doc + 6000, "\n[... truncated]");
-                buf_printf(out, "Document %s:\n%s\n", path, doc);
-                free(doc);
-            }
-        }
-        buf_puts(out,
-            "Before continuing, check the REMAINING steps against these findings. If they "
-            "still fit, call confirm_plan with a short summary of why. If they do not fit, "
-            "call update_step with status blocked and explain what would have to change - the "
-            "user decides. Do not start the next step before that.\n");
-    } else if (cur) {
+    if (cur) {
         buf_printf(out, "\nCURRENT STEP %d: %s\n", cur->id, cur->title);
         if (cur->phase[0]) {
             int pi = phase_index(tp, cur->phase);
@@ -2494,9 +2413,9 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
             int si = stage_index(tp, cur->stage);
             if (si >= 0)
                 buf_printf(out, "Stage: %s - %s\n", tp->stages[si].title, tp->stages[si].desc);
-            if (si >= 0 && tp->stages[si].run)
+            if (si >= 0 && tp->stages[si].run && !(cur->check && *cur->check))
                 buf_puts(out, "This step needs a successful command run in this step (bash, "
-                              "exit 0) before it can be marked done.\n");
+                              "exit 0); tinycode checks that before it closes the step.\n");
             if (si >= 0 && tp->stages[si].readcode) {
                 char files[32][256];
                 int nf, k;
@@ -2557,40 +2476,35 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
         }
         if (*cur->detail) buf_printf(out, "Details: %s\n", cur->detail);
         buf_printf(out, "Done when: %s\n", cur->done_when);
-        buf_printf(out, "Status: %s\n", tplan_status_name(cur->status));
-        {
-            int pi = phase_index(tp, cur->phase);
-            if (pi >= 0 && tp->phases[pi].verify) {
-                buf_puts(out, "Requirements still to verify:");
-                for (i = 0; i < tp->nreq; i++)
-                    if (tp->reqs[i].status == REQ_PENDING || tp->reqs[i].status == REQ_FAILED)
-                        buf_printf(out, " %s", tp->reqs[i].id);
-                buf_puts(out, "\n");
-            }
-        }
+        if (cur->check && *cur->check)
+            buf_printf(out, "Check: when you finish, tinycode itself runs `%s` - it must exit 0. "
+                            "You do not have to prove it again.\n", cur->check);
+        if (cur->ask && *cur->ask)
+            buf_printf(out, "After the step tinycode asks the user: %s\n", cur->ask);
     }
     buf_puts(out, "</plan>\n");
+}
+
+int tplan_is_verify_step(const tplan_t *tp, const step_t *s)
+{
+    int pi = phase_index(tp, s->phase);
+    return pi >= 0 && tp->phases[pi].verify && !s->stage[0] && tp->nreq > 0;
 }
 
 void tplan_render_rules(buf_t *out)
 {
     buf_puts(out,
-        "The user approved this plan: carry it out step by step, do not redesign it.\n"
-        "Plan tools:\n"
-        "- update_step: in_progress when you start a step; done when its done_when holds "
-        "(note = evidence: what you ran and saw - tinycode checks it); skipped needs the "
-        "user's OK (note = reason); blocked (note = what you need) stops the plan and hands "
-        "over to the user.\n"
-        "- plan_note: save a fact you will need later (a decision, where something is, a "
-        "problem and its fix). The journal survives compaction and context resets; it does "
-        "not change the plan.\n"
-        "- verify_requirement: record the acceptance check of a requirement: verified "
-        "(evidence), failed (fix it, then check again) or deferred (reason).\n"
-        "- confirm_plan: only at a checkpoint - confirm the remaining plan still fits, or say "
-        "why it does not (then use update_step blocked).\n"
-        "Rules:\n"
-        "- Work only on the CURRENT STEP. If it is pending, first call update_step with "
-        "status in_progress.\n"
-        "- A step that looks unnecessary is usually quick: do it rather than skipping it.\n"
-        "- Do not stop until every step is done.\n");
+        "The user approved this plan. tinycode runs it one step at a time and keeps track of "
+        "it; you do the work of the CURRENT STEP only.\n"
+        "- A step ends when you stop calling tools and write your report: what you did, what "
+        "you found, the evidence (commands and their results). tinycode then checks what it "
+        "can (commands, files, documents), closes the step and gives you the next one.\n"
+        "- Later steps see only your report and the journal, not this conversation: put the "
+        "facts they will need into the report.\n"
+        "- Every step starts with a clean conversation: read again the files you need.\n"
+        "- Do not start other steps and do not redesign the plan.\n"
+        "- When tinycode says a check failed, fix the cause and report again.\n"
+        "- A step has a limited number of tool calls. Do not repeat a command whose result "
+        "you already have.\n"
+        "- ask_user: only for a decision, information or access that only the user can give.\n");
 }

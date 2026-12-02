@@ -23,7 +23,10 @@ typedef struct {
     char *plan_task;          /* the request given to /plan */
     char plan_type[32];       /* chosen plan type ("" = the model chooses) */
     tplan_t *tp;              /* active structured plan (executing) */
-    int since_update;         /* tool calls since the last plan update */
+    int in_step;              /* the plan executor is running a step */
+    int step_calls;           /* tool calls made in the current step (budget) */
+    int step_pause;           /* stop the step and hand over to the user */
+    char pause_why[300];
     int plan_done_shown;
     int ever_flags;           /* special tools used so far (kept for history) */
     int tool_flags;           /* flags of the current tools array */
@@ -33,7 +36,7 @@ typedef struct {
     int tool_err;             /* the last tool round had an error (think=auto) */
     int think_step;           /* plan step the model last thought about (think=auto) */
     int context_resets;       /* step_context resets done */
-    int approved_reset;       /* clear the planning conversation after approval */
+    int approved_reset;       /* a plan was just approved: start executing it */
     json_value *pending;      /* image blocks attached to the next message */
     usage_t total;            /* session totals */
     double cost;              /* estimated USD */
@@ -66,7 +69,7 @@ int agent_user_turn(agent_t *a, const char *text);
 /* Set a goal and work on it autonomously until done/blocked/limit. */
 int agent_goal(agent_t *a, const char *goal);
 void agent_goal_clear(agent_t *a);
-/* Enter/leave plan mode (read-only tools + exit_plan_mode). */
+/* Enter/leave plan mode (read-only tools + create_plan). */
 void agent_set_plan_mode(agent_t *a, int on);
 /* Rebuild the tools array if goal/plan/skills state changed. */
 void agent_update_tools(agent_t *a);
@@ -84,7 +87,7 @@ int agent_plan_load(agent_t *a, const char *path);
 void agent_plan_show(agent_t *a, int detailed);
 /* Save the active plan after a manual change. */
 void agent_plan_changed(agent_t *a);
-/* Keep working until the active plan has no open steps. */
+/* Run the active plan step by step until it is complete, paused or blocked. */
 int agent_plan_continue(agent_t *a);
 
 /* Ask an Ollama server for the real context length of the active model

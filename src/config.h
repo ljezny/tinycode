@@ -31,7 +31,8 @@ typedef struct {
     int goal_max_turns;    /* continuation nudges while pursuing a /goal */
     int show_thinking;
     int compact_at;
-    int plan_remind;
+    int plan_remind;       /* (unused, kept so old configs load) */
+    int step_budget;       /* tool calls a plan step may use before the user is asked */
     int web_tools;         /* GitHub / web_fetch tools enabled */
     char github_token[256];
     int phase_tools;       /* 0 off, 1 filter (enforce on call), 2 hide (also unlisted) */

@@ -24,10 +24,8 @@ const tool_def *tool_find(const char *name);
 #define TOOLS_PLAN      2   /* exit_plan_mode */
 #define TOOLS_SKILL     4   /* skill */
 #define TOOLS_READONLY  8   /* only read-only tools (plan mode) */
-#define TOOLS_TASKS     16  /* update_step, plan_note (executing an approved plan) */
+#define TOOLS_TASKS     16  /* ask_user (executing an approved plan) */
 #define TOOLS_NOWEB     32  /* leave out network tools */
-#define TOOLS_CHECKPOINT 64 /* confirm_plan (plan checkpoint in progress) */
-#define TOOLS_REQS      128 /* verify_requirement (plan has requirements) */
 
 /* Build the "tools" array for the API. */
 json_value *tools_json(int flags);
@@ -50,6 +48,7 @@ int tool_condense(buf_t *b, size_t max, int head_lines, int tail_lines, char *sa
 void tool_set_output_limit(size_t bytes);
 size_t tool_output_limit(void);
 void tool_set_output_dir(const char *dir);
+const char *tool_output_dir(void);
 /* Expand "~/" and return malloc'd path. */
 char *tool_path(const char *p);
 
