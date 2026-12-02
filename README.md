@@ -244,6 +244,12 @@ GitHub code search), hledat repozitáře (`github_search_repos`), číst soubory
 (`github_read`) a stahovat stránky jako text (`web_fetch`, s přesměrováním a stránkováním).
 `web_search` hledá na webu přes DuckDuckGo bez klíče. Posílá POST formulář, při captche
 zkusí verzi lite, mezi dotazy drží pauzu 1,5 s a vrací název, URL a úryvek.
+S profilem na `api.anthropic.com` hledá místo toho **Anthropic web search** (serverový
+nástroj: hledání provede přímo API a výsledky i s citacemi přijdou v odpovědi; platí se
+za dotazy podle ceníku Anthropic). Řídí to `<profil>.web_search = auto | local | anthropic`
+(`auto` je výchozí, `local` = vždy DuckDuckGo) a verzi nástroje
+`<profil>.web_search_type` (výchozí `web_search_20260209`, pro starší modely
+`web_search_20250305`).
 Jsou jen pro čtení, takže nepotřebují schválení a fungují i v plánovacím režimu. Hledání kódu
 potřebuje GitHub token: vezme se z `GITHUB_TOKEN`/`GH_TOKEN`, z `github_token` v configu,
 nebo automaticky z `gh auth token`. Token se posílá jen na `api.github.com`. Dotazy a URL
@@ -356,7 +362,11 @@ pobídne, ať buď jedná, nebo odpoví.
   práci přeruší a sám se zeptá, jestli je krok hotový. Zprávu
   tinycode uloží jako poznámku kroku – další kroky vidí jen ji a deník.
 - *Uzavření kroku rozhoduje tinycode,* v tomto pořadí:
-  1. kontrolní příkaz kroku (`check` u kroku, nebo `commands` podle fáze) spustí sám;
+  1. kontrolní příkaz kroku spustí sám: buď `commands` podle fáze (build, testy), nebo
+     `check`, který model zadá až při `step_done` – jeden shellový příkaz, který dokazuje,
+     že je krok hotový (`swift build`, `test -f out.txt`). Při plánování se `check`
+     nezadává: je na něj brzo. Popis místo příkazu (text, který `sh` nerozparsuje) tinycode
+     odmítne hned; když příkaz selže, model opraví příčinu, nebo zadá správný příkaz;
      neprojde-li, model dostane výpis a pracuje dál;
   2. krok bez příkazu: modelu položí jednu otázku bez nástrojů – „je krok opravdu hotový?
      YES/NO“. Na NE ho pošle zpět do práce;
@@ -365,7 +375,8 @@ pobídne, ať buď jedná, nebo odpoví.
      se okno aplikace?“). Odpověď „ne“ s popisem jde modelu jako zadání opravy.
 - *Autonomní běh (výchozí, `plan_ask = 0`):* tinycode se na nic neptá a plán vždy dojede
   do konce.
-  - Navržený plán se schválí sám; otázky modelu před plánem se nekladou (zvolí si výchozí).
+  - Navržený plán se schválí sám. Otázky modelu (`questions`) se kladou jen při přípravě
+    plánu, dokud u toho sedíš; po schválení už žádné.
   - Krok smí použít `step_budget` volání nástrojů (výchozí 25). Když je vyčerpá, nebo když
     ho tinycode ani na třetí zprávu neumí uzavřít, **spustí krok znovu** s čistým kontextem
     a pokynem „předchozí pokus nikam nevedl, co dělal, je v deníku – zvol jiný postup“.

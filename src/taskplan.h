@@ -134,6 +134,14 @@ int tplan_verify_req(tplan_t *tp, const char *id, const char *status, const char
                      char *err, size_t errlen);
 int tplan_reqs_verified(const tplan_t *tp); /* verified + deferred */
 
+/* 1 when sh can parse cmd (`sh -n`). Models sometimes put a description of the check
+   ("make passes (no warnings)") where the command belongs; such a check can never exit 0. */
+int tplan_check_parses(const char *cmd);
+/* Drop step checks that are not shell commands (plans saved by older versions); the text
+   moves into done_when, so the model's own verdict covers it. Lists them in out (one line
+   each); returns how many. */
+int tplan_drop_bad_checks(tplan_t *tp, buf_t *out);
+
 /* Phase (or iteration stage) definition of a step; NULL if unknown. */
 const phase_t *tplan_step_phase(const tplan_t *tp, const step_t *s);
 

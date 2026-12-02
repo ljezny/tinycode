@@ -193,8 +193,6 @@ static const char *PLAN_SCHEMA =
     "\"title\":{\"type\":\"string\",\"description\":\"What to do, short\"},"
     "\"detail\":{\"type\":\"string\",\"description\":\"How: files, commands, specifics\"},"
     "\"done_when\":{\"type\":\"string\",\"description\":\"Concrete check that proves the step is done\"},"
-    "\"check\":{\"type\":\"string\",\"description\":\"Optional shell command tinycode runs itself "
-    "when the step is finished; exit 0 = done. Must finish on its own.\"},"
     "\"user_check\":{\"type\":\"string\",\"description\":\"Optional yes/no question tinycode asks "
     "the user after the step, when only a person can judge the result (e.g. 'Did the app "
     "window open?')\"}"
@@ -219,11 +217,17 @@ static const char *TYPE_SCHEMA =
     "},\"required\":[\"type\"]}";
 static const char *DONE_DESC =
     "Finish the current plan step: call it as soon as the step's work is done, instead of "
-    "running anything again. tinycode then checks the step and gives you the next one.";
+    "running anything again. Give a 'check' command when one can prove the step; tinycode "
+    "runs it, checks the step and gives you the next one.";
 static const char *DONE_SCHEMA =
     "{\"type\":\"object\",\"properties\":{"
     "\"report\":{\"type\":\"string\",\"description\":\"What you did, what you found, the "
-    "evidence (commands and their results). Later steps see only this.\"}"
+    "evidence (commands and their results). Later steps see only this.\"},"
+    "\"check\":{\"type\":\"string\",\"description\":\"One shell command that proves the step "
+    "is done right now, e.g. 'make', 'swift build', 'test -f out.txt', 'grep -q main src/a.c'. "
+    "tinycode runs it itself and closes the step only when it exits 0. Only the command - no "
+    "description. Must finish on its own. Leave it out when no command can prove the step "
+    "(reading, analysis).\"}"
     "},\"required\":[\"report\"]}";
 static const char *ASK_DESC =
     "Ask the user one question and wait for the answer. Only for what you cannot find out "
@@ -304,6 +308,13 @@ int tool_in_groups(const char *name, const char *groups)
     return 0;
 }
 
+static char srv_search_type[48] = "web_search_20260209";
+
+void tools_set_server_search(const char *type)
+{
+    if (type && *type) tc_strlcpy(srv_search_type, type, sizeof srv_search_type);
+}
+
 json_value *tools_json(int flags)
 {
     return tools_json_for(flags, NULL);
@@ -317,6 +328,15 @@ json_value *tools_json_for(int flags, const char *groups)
         if ((flags & TOOLS_READONLY) && !TOOLS[i].readonly) continue;
         if ((flags & TOOLS_NOWEB) && TOOLS[i].network) continue;
         if (!tool_in_groups(TOOLS[i].name, groups)) continue;
+        if ((flags & TOOLS_SRVSEARCH) && !strcmp(TOOLS[i].name, "web_search")) {
+            /* the API runs the search itself; results come back inside the response */
+            json_value *t = json_object();
+            json_set(t, "type", json_string(srv_search_type));
+            json_set(t, "name", json_string("web_search"));
+            json_set(t, "max_uses", json_number(5));
+            json_push(arr, t);
+            continue;
+        }
         json_push(arr, mk_tool(TOOLS[i].name, TOOLS[i].description, TOOLS[i].schema));
     }
     if (flags & TOOLS_SKILL)

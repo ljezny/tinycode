@@ -447,7 +447,7 @@ check "stepcycle: verdict asked" has "$T/log/req_4.json" 'Is step 1 really finis
 check "stepcycle: step closed" has "$T/work/plans/y.json" '"note":"Check done. Moving to step 2."'
 check "stepcycle: no fifth request" [ ! -f "$T/log/req_5.json" ]
 
-# 21a3. autonomous run (plan_ask = 0, the default): nobody is asked
+# 21a3. autonomous run (plan_ask = 0, the default): questions only while the plan is prepared
 setup autoplan
 freeform
 resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Make files\",\"filename\":\"make-files\",\"questions\":[\"Which files?\"],\"steps\":$STEPS}"
@@ -458,9 +458,9 @@ resp_text "$S/resp_5" "a.txt written"
 yes 6
 start_mock "mode = auto
 plan_ask = 0"
-run_tc_stdin '/plan feature make files\n/exit\n'
+run_tc_stdin '/plan feature make files\nboth of them\n/exit\n'
 stop_mock
-check "autoplan: questions not asked" has "$T/log/req_2.json" 'Nobody answers questions'
+check "autoplan: planning questions asked" has "$T/log/req_2.json" 'A: both of them'
 check "autoplan: approved without asking" has "$T/out" 'plan approved automatically'
 check "autoplan: no ask_user tool" hasnt "$T/log/req_3.json" '"name":"ask_user","description"'
 check "autoplan: step_done tool" has "$T/log/req_3.json" '"name":"step_done","description"'
@@ -679,6 +679,59 @@ check "plancheck: failing auto check calls the model" has "$T/log/req_4.json" 'c
 check "plancheck: plan completes" has "$T/err" 'plan complete'
 check "plancheck: five requests" [ -f "$T/log/req_5.json" ]
 check "plancheck: no sixth request" [ ! -f "$T/log/req_6.json" ]
+
+# 21i2. a check that is prose, not a command (old plan file): dropped, the model's verdict decides
+setup planprose
+mkdir -p "$T/work/plans"
+printf '{"title":"C","steps":[{"id":1,"title":"Env","done_when":"tools work","status":"pending","check":"make je dostupny (make --version funguje)"}]}' > "$T/work/plans/c.json"
+resp_text "$S/resp_1" "tools are there"
+resp_text "$S/resp_2" "YES"
+start_mock "mode = auto"
+run_tc -p "/plan resume c"
+stop_mock
+check "planprose: prose check not announced as a command" hasnt "$T/log/req_1.json" 'tinycode itself runs'
+check "planprose: user told" has "$T/err" 'is not a shell command'
+check "planprose: verdict asked instead" has "$T/log/req_2.json" 'really finished'
+check "planprose: plan completes" has "$T/err" 'plan complete'
+
+# 21i3. the check comes with step_done: prose is refused, a failing command sends the model back
+setup donecheck
+mkdir -p "$T/work/plans"
+printf '{"title":"C","steps":[{"id":1,"title":"Make z","done_when":"z.txt exists","status":"pending"}]}' > "$T/work/plans/c.json"
+resp_tool "$S/resp_1" d1 step_done '{"report":"done","check":"z.txt je vytvoren (existuje)"}'
+resp_tool "$S/resp_2" d2 step_done '{"report":"done","check":"test -f z.txt"}'
+resp_tool "$S/resp_3" w1 write_file '{"path":"z.txt","content":"x"}'
+resp_tool "$S/resp_4" d3 step_done '{"report":"z.txt written","check":"test -f z.txt"}'
+start_mock "mode = auto"
+run_tc -p "/plan resume c"
+stop_mock
+check "donecheck: prose check refused" has "$T/log/req_2.json" 'is not a shell command'
+check "donecheck: failing check goes to the model" has "$T/log/req_3.json" 'your check `test -f z.txt` failed'
+check "donecheck: no verdict question after a passing check" [ ! -f "$T/log/req_5.json" ]
+check "donecheck: plan completes" has "$T/err" 'plan complete'
+
+# 21g2. Anthropic web search (server tool): sent instead of our web_search; its blocks go back
+# unchanged and a paused turn is resumed without a new user message
+setup srvsearch
+{ sse_head; msg_start
+  ev content_block_start '{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}'
+  ev content_block_delta '{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"tinycode release\"}"}}'
+  ev content_block_stop '{"type":"content_block_stop","index":0}'
+  ev content_block_start '{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.org/rel","title":"Release notes","encrypted_content":"ENCRYPTED1"}]}}'
+  ev content_block_stop '{"type":"content_block_stop","index":1}'
+  msg_end pause_turn; } > "$S/resp_1"
+resp_text "$S/resp_2" "The latest release is 9.9."
+start_mock "mock.web_search = anthropic"
+run_tc -p "what is the latest release?"
+stop_mock
+check "srvsearch: server tool sent" has "$T/log/req_1.json" '"type":"web_search_20260209","name":"web_search"'
+check "srvsearch: own web_search left out" hasnt "$T/log/req_1.json" 'DuckDuckGo'
+check "srvsearch: query shown" has "$T/err" 'web_search(tinycode release)'
+check "srvsearch: results shown" has "$T/err" 'Release notes - https://example.org/rel'
+check "srvsearch: result block sent back" has "$T/log/req_2.json" '"encrypted_content":"ENCRYPTED1"'
+check "srvsearch: resumed without a user message" hasnt "$T/log/req_2.json" 'stopped after thinking'
+check "srvsearch: answer shown" has "$T/out" 'latest release is 9.9'
+check "srvsearch: two requests" [ ! -f "$T/log/req_3.json" ]
 
 # 21h. a response with neither text nor a tool call (thinking only) -> nudged to continue
 setup silent
@@ -1111,7 +1164,7 @@ yes 4
 resp_tool "$S/resp_5" w1 write_file '{"path":"a.txt","content":"x"}'
 resp_text "$S/resp_6" "written"
 yes 7
-resp_text "$S/resp_8" "looks fine"
+resp_tool "$S/resp_8" d1 step_done '{"report":"looks fine","check":"test -f a.txt"}'
 start_mock "mode = auto"
 run_tc_stdin '/plan task vytvor a.txt\ny\n/exit\n'
 stop_mock
@@ -1119,7 +1172,8 @@ check "ptask: type from command" has "$T/out" 'plan type: task'
 check "ptask: task template used" has "$T/log/req_1.json" 'plan type: task'
 check "ptask: template explains checks" has "$T/log/req_1.json" 'user_check'
 check "ptask: no requirements needed" hasnt "$T/log/req_2.json" 'Missing'
-check "ptask: check announced" has "$T/log/req_8.json" 'tinycode itself runs `test -f a.txt`'
+check "ptask: step_done takes the check" has "$T/log/req_8.json" 'One shell command that proves the step'
+check "ptask: no check at planning time" hasnt "$T/work/plans/mk.json" '"check":'
 check "ptask: check run by tinycode" has "$T/work/plans/mk.json" 'ran `test -f a.txt` -> exit 0'
 check "ptask: complete" has "$T/out" 'plan complete'
 check "ptask: no extra requests" [ ! -f "$T/log/req_9.json" ]

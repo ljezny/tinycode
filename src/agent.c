@@ -36,6 +36,7 @@ void agent_free(agent_t *a)
     tplan_free(a->tp);
     free(a->plan_task);
     free(a->step_report);
+    free(a->step_check);
     free(a->goal);
     free(a->goal_summary);
     memset(a, 0, sizeof *a);
@@ -66,6 +67,11 @@ void agent_update_tools(agent_t *a)
        (changing it invalidates the prompt cache = full prefill); phase groups are
        enforced when a tool is called. hide: also leave other groups out of the list. */
     if (!a->cfg->web_tools) flags |= TOOLS_NOWEB;
+    if (config_server_search(config_active(a->cfg))) {
+        /* Anthropic searches the web itself (server tool) instead of our DuckDuckGo tool */
+        flags |= TOOLS_SRVSEARCH;
+        tools_set_server_search(config_active(a->cfg)->web_search_type);
+    }
     a->ever_flags |= flags & (TOOLS_GOAL | TOOLS_SKILL);
     a->groups_phase[0] = 0;
     /* phase tools: only the tool groups of the current plan phase. Changing the
@@ -329,7 +335,41 @@ static void cb_notice(void *ud, const char *msg)
     ui_info("%s", msg);
 }
 
-static const llm_cb CALLBACKS = {cb_text, cb_thinking, NULL, cb_notice};
+/* Server tools (Anthropic web search): the API runs them inside the response; show what
+   was searched and what came back. */
+static void cb_block(void *ud, const json_value *b)
+{
+    const char *type = json_get_str(b, "type", "");
+    (void)ud;
+    if (!strcmp(type, "server_tool_use")) {
+        buf_t sum;
+        buf_init(&sum);
+        tool_summary(json_get_str(b, "name", "server_tool"), json_get(b, "input"), &sum);
+        ui_newline();
+        ui_tool_call(buf_str(&sum));
+        buf_free(&sum);
+    } else if (!strcmp(type, "web_search_tool_result")) {
+        const json_value *c = json_get(b, "content"), *r;
+        buf_t out;
+        int n = 0;
+        buf_init(&out);
+        if (c && c->type == JSON_ARRAY) {
+            for (r = c->u.kids.head; r; r = r->next)
+                if (n++ < 5)
+                    buf_printf(&out, "%s%s - %s", out.len ? "\n" : "",
+                               json_get_str(r, "title", "?"), json_get_str(r, "url", ""));
+            if (n > 5) buf_printf(&out, "\n... +%d more", n - 5);
+            if (!n) buf_puts(&out, "no results");
+            ui_tool_result(buf_str(&out), 0);
+        } else {
+            buf_printf(&out, "web search failed: %s", json_get_str(c, "error_code", "error"));
+            ui_tool_result(buf_str(&out), 1);
+        }
+        buf_free(&out);
+    }
+}
+
+static const llm_cb CALLBACKS = {cb_text, cb_thinking, cb_block, cb_notice};
 
 static void add_usage(agent_t *a, const usage_t *u)
 {
@@ -502,6 +542,16 @@ int agent_plan_load(agent_t *a, const char *path)
     agent_set_plan_mode(a, 0);
     agent_update_tools(a);
     ui_info("[plan loaded from %s]", p);
+    {
+        buf_t bad;
+        buf_init(&bad);
+        if (tplan_drop_bad_checks(a->tp, &bad) > 0) {
+            ui_info("[the plan has a check that is not a shell command - tinycode will not "
+                    "run it, the step is judged by its done_when instead:\n%s]", buf_str(&bad));
+            agent_plan_changed(a);
+        }
+        buf_free(&bad);
+    }
     agent_plan_show(a, 0);
     return 0;
 }
@@ -526,10 +576,11 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
             buf_t ans;
             int qi = 0;
             buf_init(&ans);
-            if (!a->perm.interactive || !a->perm.readline || !a->cfg->plan_ask) {
+            /* asked even when the run itself is autonomous (plan_ask = 0): preparing the
+               plan is the one moment the user is still there to answer */
+            if (!a->perm.interactive || !a->perm.readline) {
                 ui_tool_result("questions: not asked", 0);
-                return tool_result(id, "Nobody answers questions in this autonomous or "
-                                       "non-interactive "
+                return tool_result(id, "Nobody answers questions in this non-interactive "
                                        "session. Choose sensible defaults, state them in the "
                                        "requirements, and call create_plan again without "
                                        "questions.", 0);
@@ -882,6 +933,20 @@ static json_value *run_tool(agent_t *a, const json_value *use)
             ui_tool_result("no step is running", 1);
             return tool_result(id, "No plan step is running.", 1);
         }
+        {
+            const char *chk = json_get_str(input, "check", "");
+            while (*chk == ' ' || *chk == '\n' || *chk == '\t') chk++;
+            if (*chk && !tplan_check_parses(chk)) {
+                /* a description where the command belongs: sh could never run it */
+                ui_tool_result("check is not a shell command - not reported", 1);
+                return tool_result(id, "The 'check' is not a shell command - sh cannot parse "
+                                       "it. Call step_done again: put ONE command there that "
+                                       "exits 0 when the step is done (e.g. \"make\", "
+                                       "\"test -f out.txt\"), or leave 'check' out.", 1);
+            }
+            free(a->step_check);
+            a->step_check = *chk ? xstrdup(chk) : NULL;
+        }
         free(a->step_report);
         a->step_report = xstrdup(json_get_str(input, "report", ""));
         a->step_reported = 1;
@@ -1059,7 +1124,7 @@ enum { RL_BUDGET = 2, RL_PAUSE = 3 };
 
 static int run_loop(agent_t *a)
 {
-    int turn, loops = 0, cutoffs = 0, idle = 0, same = 0, silent = 0;
+    int turn, loops = 0, cutoffs = 0, idle = 0, same = 0, silent = 0, pauses = 0;
     unsigned long long last_sig = 0;
     profile_t *p = config_active(a->cfg);
     /* max_turns limits tool rounds WITHOUT progress (no file change, no successful
@@ -1088,6 +1153,7 @@ static int run_loop(agent_t *a)
         status = agent_plan_status(a);
         memset(&req, 0, sizeof req);
         req.system = system;
+        agent_update_tools(a); /* the profile may have changed (/profile, /model) */
         req.tools = a->tools;
         req.messages = a->messages;
         req.tail_note = status;
@@ -1236,6 +1302,9 @@ static int run_loop(agent_t *a)
             int said = 0;
             const json_value *b;
             json_free(results);
+            /* a server tool (web search) paused a long turn: the same conversation is sent
+               again as it is and the API resumes where it stopped */
+            if (!strcmp(res.stop_reason, "pause_turn") && ++pauses <= 8) continue;
             for (b = json_get(msg, "content")->u.kids.head; b; b = b->next) {
                 const char *tx = json_get_str(b, "text", "");
                 if (strcmp(json_get_str(b, "type", ""), "text") != 0 ||
@@ -1757,6 +1826,8 @@ static int step_work(agent_t *a, const step_t *s, int *choice)
         a->step_stalled = 0;
         free(a->step_report);
         a->step_report = NULL;
+        free(a->step_check);
+        a->step_check = NULL;
         rc = run_loop(a);
         a->in_step = 0;
         if (rc == 0) return EX_OK;
@@ -2017,6 +2088,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
 {
     const phase_t *ph = tplan_step_phase(a->tp, s);
     int has_check = s->check && *s->check, attempts = 0, tries = 0, rc = EX_OK;
+    int ran_check = 0;
     char err[1200];
     buf_t what, extra, problem;
     if (s->status != STEP_ACTIVE) {
@@ -2084,11 +2156,16 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
         buf_init(&rep);
         last_report(a, &rep, 1000);
         if (!rep.len) buf_puts(&rep, "(no report)");
-        if (has_check) { /* 1. the command decides, not the model */
+        /* 1. a command decides, not the model: the plan's (build/test command of the
+           stage) or the one the model gave with step_done */
+        ran_check = 0;
+        if (has_check || (a->step_check && *a->step_check)) {
+            const char *cmd = has_check ? s->check : a->step_check;
             buf_t out;
             int r;
             buf_init(&out);
-            r = run_check(a, s->check, &out);
+            ran_check = 1;
+            r = run_check(a, cmd, &out);
             if (r < 0) {
                 buf_free(&out);
                 buf_free(&rep);
@@ -2096,11 +2173,15 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                 rc = EX_PAUSE;
                 break;
             }
-            if (r > 0)
-                buf_printf(&problem, "the check `%s` failed:\n%s", s->check, buf_str(&out));
+            if (r > 0 && has_check)
+                buf_printf(&problem, "the check `%s` failed:\n%s", cmd, buf_str(&out));
+            else if (r > 0)
+                buf_printf(&problem, "your check `%s` failed:\n%s\nFix the cause. If the "
+                                     "command itself is wrong, call step_done again with a "
+                                     "command that really proves the step.", cmd, buf_str(&out));
             buf_free(&out);
         }
-        if (!problem.len && !has_check) { /* 2. no machine check: the model's own verdict */
+        if (!problem.len && !ran_check) { /* 2. no machine check: the model's own verdict */
             char ask[1200];
             snprintf(ask, sizeof ask, "[tinycode] Is step %d really finished - does \"%.900s\" "
                                       "hold now? Answer with one word: YES or NO.",

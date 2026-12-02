@@ -86,7 +86,8 @@ static void finish_block(llm_stream *s)
         if (s->sig.len) json_set(b, "signature", json_stringn(s->sig.p, s->sig.len));
         /* thinking without a signature cannot be replayed to the API */
         keep = json_get_str(b, "signature", NULL) && *json_get_str(b, "signature", "");
-    } else if (strcmp(s->cur_type, "tool_use") == 0) {
+    } else if (strcmp(s->cur_type, "tool_use") == 0 ||
+               strcmp(s->cur_type, "server_tool_use") == 0) {
         json_value *input = NULL;
         if (s->acc.len) {
             char err[128];
@@ -97,7 +98,8 @@ static void finish_block(llm_stream *s)
         }
         if (!input || input->type != JSON_OBJECT) {
             /* incomplete JSON, typically cut off by max_tokens */
-            if (s->acc.len) json_set(b, "__truncated", json_bool(1));
+            if (s->acc.len && strcmp(s->cur_type, "tool_use") == 0)
+                json_set(b, "__truncated", json_bool(1));
             json_free(input);
             input = json_object();
         }
@@ -162,6 +164,17 @@ static int handle_event_json(llm_stream *s, const json_value *ev)
             buf_puts(&s->sig, json_get_str(d, "signature", ""));
         } else if (strcmp(dt, "input_json_delta") == 0) {
             buf_puts(&s->acc, json_get_str(d, "partial_json", ""));
+        } else if (strcmp(dt, "citations_delta") == 0) {
+            /* web search: the sources of a text block; must be sent back unchanged */
+            const json_value *c = json_get(d, "citation");
+            json_value *arr = json_get(s->cur, "citations");
+            if (c && c->type == JSON_OBJECT) {
+                if (!arr || arr->type != JSON_ARRAY) {
+                    arr = json_array();
+                    json_set(s->cur, "citations", arr);
+                }
+                json_push(arr, json_clone(c));
+            }
         }
     } else if (strcmp(type, "content_block_stop") == 0) {
         finish_block(s);

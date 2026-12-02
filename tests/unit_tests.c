@@ -480,6 +480,69 @@ static void test_loop_detect(void)
         buf_free(&ev);
         llm_stream_free(&st);
     }
+
+    /* Anthropic web search (server tool): the blocks are kept as they came - the query of
+       server_tool_use, the result block, the citations of the text - to be sent back */
+    {
+        static const char *const evs[] = {
+            "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":"
+            "\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{}}}",
+            "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":"
+            "\"input_json_delta\",\"partial_json\":\"{\\\"query\\\":\\\"tiny c\\\"}\"}}",
+            "{\"type\":\"content_block_stop\",\"index\":0}",
+            "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":"
+            "\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[{\"type\":"
+            "\"web_search_result\",\"url\":\"https://e.x/a\",\"title\":\"A\","
+            "\"encrypted_content\":\"ENC\"}]}}",
+            "{\"type\":\"content_block_stop\",\"index\":1}",
+            "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":"
+            "\"text\",\"text\":\"\",\"citations\":[]}}",
+            "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":"
+            "\"citations_delta\",\"citation\":{\"type\":\"web_search_result_location\","
+            "\"url\":\"https://e.x/a\",\"encrypted_index\":\"IDX\"}}}",
+            "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":"
+            "\"text_delta\",\"text\":\"found\"}}",
+            "{\"type\":\"content_block_stop\",\"index\":2}",
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"}}",
+            NULL};
+        llm_stream st;
+        char *js;
+        llm_stream_init(&st, NULL, NULL);
+        for (i = 0; evs[i]; i++) llm_stream_event(&st, "", evs[i], strlen(evs[i]));
+        CHECK(json_count(st.content) == 3 && !strcmp(st.stop_reason, "pause_turn"));
+        js = json_to_string(st.content);
+        CHECK(strstr(js, "\"input\":{\"query\":\"tiny c\"}") != NULL);
+        CHECK(strstr(js, "\"encrypted_content\":\"ENC\"") != NULL);
+        CHECK(strstr(js, "\"encrypted_index\":\"IDX\"") != NULL);
+        CHECK(strstr(js, "\"text\":\"found\"") != NULL && strstr(js, "__truncated") == NULL);
+        free(js);
+        llm_stream_free(&st);
+    }
+    /* the server tool replaces our own web_search in the tool list */
+    {
+        json_value *tl = tools_json(TOOLS_SRVSEARCH);
+        char *js = json_to_string(tl);
+        profile_t pr;
+        CHECK(strstr(js, "{\"type\":\"web_search_20260209\",\"name\":\"web_search\",\"max_uses\":5}") != NULL);
+        CHECK(strstr(js, "DuckDuckGo") == NULL && strstr(js, "\"name\":\"web_fetch\"") != NULL);
+        free(js);
+        json_free(tl);
+        tl = tools_json(0);
+        js = json_to_string(tl);
+        CHECK(strstr(js, "DuckDuckGo") != NULL && strstr(js, "web_search_2026") == NULL);
+        free(js);
+        json_free(tl);
+        memset(&pr, 0, sizeof pr);
+        tc_strlcpy(pr.base_url, "http://localhost:11434", sizeof pr.base_url);
+        CHECK(!config_server_search(&pr));
+        tc_strlcpy(pr.web_search, "anthropic", sizeof pr.web_search);
+        CHECK(config_server_search(&pr));
+        tc_strlcpy(pr.base_url, "https://api.anthropic.com", sizeof pr.base_url);
+        tc_strlcpy(pr.web_search, "", sizeof pr.web_search);
+        CHECK(config_server_search(&pr));
+        tc_strlcpy(pr.web_search, "local", sizeof pr.web_search);
+        CHECK(!config_server_search(&pr));
+    }
 }
 
 static void test_llm_request(void)
@@ -1350,8 +1413,9 @@ static void test_taskplan(void)
         in = J("{\"title\":\"K\",\"requirements\":["
                "{\"id\":\"R1\",\"text\":\"adds\",\"acceptance\":\"2+3 prints 5\"},"
                "{\"id\":\"R2\",\"text\":\"window opens\",\"acceptance\":\"a window shows\",\"manual\":true}],"
-               "\"commands\":{\"build\":\"make\",\"test\":\"make test\",\"deployment\":\"make dist\"},"
-               "\"steps\":[{\"phase\":\"environment\",\"title\":\"e\",\"done_when\":\"x\",\"check\":\"cc --version\"},"
+               "\"commands\":{\"build\":\"make\",\"test\":\"make test\",\"deployment\":\"make dist\","
+               "\"environment\":\"cc --version\"},"
+               "\"steps\":[{\"phase\":\"environment\",\"title\":\"e\",\"done_when\":\"x\",\"check\":\"echo ignored\"},"
                "{\"phase\":\"analysis\",\"title\":\"a\",\"done_when\":\"x\"},"
                "{\"phase\":\"design\",\"title\":\"d\",\"done_when\":\"x\"},"
                "{\"phase\":\"deployment\",\"title\":\"pack\",\"done_when\":\"x\"},"
@@ -1387,6 +1451,40 @@ static void test_taskplan(void)
         buf_free(&b);
         tplan_free(t9);
         tplan_free(t8);
+    }
+    /* a check must be a shell command: prose (the model's description of the check) cannot
+       be parsed by sh and is refused at create_plan; a saved plan drops it on load */
+    {
+        tplan_t *t10 = tplan_new(), *t11;
+        json_value *j;
+        CHECK(tplan_check_parses("cc --version"));
+        CHECK(tplan_check_parses("test -f a.txt && (cd src && make) | tail -3"));
+        CHECK(!tplan_check_parses("swift build je dostupn\xc3\xbd (swift --version ukazuje Swift 5.9+)"));
+        CHECK(!tplan_check_parses("make passes (no warnings)"));
+        in = J("{\"title\":\"P\",\"steps\":[{\"title\":\"e\",\"done_when\":\"x\","
+               "\"check\":\"make passes (no warnings)\"},{\"title\":\"f\",\"done_when\":\"y\"}]}");
+        /* a step's "check" is not taken at planning time at all: it comes with step_done */
+        CHECK(tplan_from_input(t10, in, NULL, 0, err, sizeof err) == 0);
+        CHECK(t10->n == 2 && !t10->steps[0].check);
+        json_free(in);
+        tplan_free(t10);
+        t10 = tplan_new();
+        in = J("{\"title\":\"P\",\"commands\":{\"build\":\"builds fine (exit 0)\"},"
+               "\"steps\":[{\"title\":\"e\",\"done_when\":\"x\"},{\"title\":\"f\",\"done_when\":\"y\"}]}");
+        CHECK(tplan_from_input(t10, in, NULL, 0, err, sizeof err) != 0);
+        CHECK(strstr(err, "commands.build") != NULL && strstr(err, "not a shell command") != NULL);
+        json_free(in);
+        tplan_free(t10);
+        j = J("{\"title\":\"L\",\"steps\":[{\"id\":1,\"title\":\"e\",\"done_when\":\"x\","
+              "\"status\":\"pending\",\"check\":\"make passes (no warnings)\"},"
+              "{\"id\":2,\"title\":\"f\",\"done_when\":\"y\",\"status\":\"pending\","
+              "\"check\":\"test -f a\"}]}");
+        t11 = tplan_from_json(j, err, sizeof err);
+        CHECK(t11 && tplan_drop_bad_checks(t11, NULL) == 1);
+        CHECK(t11 && !t11->steps[0].check && t11->steps[1].check);
+        CHECK(t11 && strstr(t11->steps[0].done_when, "make passes (no warnings)") != NULL);
+        json_free(j);
+        tplan_free(t11);
     }
     /* journal */
     {

@@ -124,6 +124,13 @@ int config_set(config_t *c, const char *key, const char *value)
                 return -1;
             tc_strlcpy(p->think, value, sizeof p->think);
         }
+        else if (strcmp(field, "web_search") == 0) {
+            if (strcmp(value, "auto") && strcmp(value, "local") && strcmp(value, "anthropic"))
+                return -1;
+            tc_strlcpy(p->web_search, value, sizeof p->web_search);
+        }
+        else if (strcmp(field, "web_search_type") == 0)
+            tc_strlcpy(p->web_search_type, value, sizeof p->web_search_type);
         else if (strcmp(field, "price_in") == 0)
             p->price_in = atof(value);
         else if (strcmp(field, "price_out") == 0)
@@ -267,4 +274,12 @@ void config_apply_env(config_t *c)
         tc_strlcpy(c->active, (a && a->api_key[0]) ? "anthropic" : "ollama",
                    sizeof c->active);
     }
+}
+
+int config_server_search(const profile_t *p)
+{
+    if (!p) return 0;
+    if (!strcmp(p->web_search, "anthropic")) return 1;
+    if (!strcmp(p->web_search, "local")) return 0;
+    return strstr(p->base_url, "://api.anthropic.com") != NULL;
 }

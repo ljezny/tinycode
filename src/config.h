@@ -20,6 +20,8 @@ typedef struct {
     char think[8];         /* "model" (default: omit), "auto", "on", "off" */
     double price_in;       /* USD per million input tokens */
     double price_out;      /* USD per million output tokens */
+    char web_search[12];   /* "auto" (default), "local" (DuckDuckGo), "anthropic" (server tool) */
+    char web_search_type[48]; /* Anthropic tool version, e.g. web_search_20260209 */
 } profile_t;
 
 typedef struct {
@@ -57,5 +59,8 @@ void config_apply_env(config_t *c);
 int config_set(config_t *c, const char *key, const char *value);
 profile_t *config_profile(config_t *c, const char *name);
 profile_t *config_active(config_t *c);
+/* Does this profile search the web with Anthropic's server tool (run by the API itself)?
+   "auto": yes when it talks to api.anthropic.com. */
+int config_server_search(const profile_t *p);
 
 #endif

@@ -4,10 +4,13 @@
 #include "ui.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static const char *DEFAULT_TEMPLATE =
@@ -171,9 +174,9 @@ static const char *TASK_TEMPLATE =
     "install or update something, deploy, configure, run a script or a migration. No\n"
     "requirements, design or iterations - just a few concrete steps (usually 2-6 in total).\n"
     "Flags: `(run)` the phase needs a command that succeeds (exit 0).\n"
-    "A step may carry \"check\": a command tinycode runs itself when the step is finished\n"
-    "(exit 0 = done), and \"user_check\": a question tinycode asks the user when only a person\n"
-    "can judge the result (the window opened, it looks right).\n"
+    "A step may carry \"user_check\": a question tinycode asks the user when only a person\n"
+    "can judge the result (the window opened, it looks right). The command that proves a\n"
+    "step is given later, with step_done.\n"
     "\n"
     "## Phases\n"
     "- check: Preconditions - find out what the task depends on before acting: how the\n"
@@ -702,6 +705,63 @@ static char *trimdup(const char *s)
     return xstrndup(s, (size_t)(e - s));
 }
 
+int tplan_check_parses(const char *cmd)
+{
+    int status = 0;
+    pid_t pid;
+    if (!cmd || !*cmd) return 0;
+    fflush(stdout);
+    fflush(stderr);
+    pid = fork();
+    if (pid < 0) return 1; /* cannot tell: let the command itself decide */
+    if (pid == 0) {
+        int fd = open("/dev/null", O_RDWR);
+        if (fd >= 0) {
+            dup2(fd, 0);
+            dup2(fd, 1);
+            dup2(fd, 2);
+        }
+        execl("/bin/sh", "sh", "-n", "-c", cmd, (char *)NULL);
+        _exit(0);
+    }
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) return 1;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+int tplan_drop_bad_checks(tplan_t *tp, buf_t *out)
+{
+    int i, n = 0;
+    for (i = 0; i < tp->n; i++) {
+        step_t *s = &tp->steps[i];
+        buf_t dw;
+        if (!s->check || !*s->check || tplan_check_parses(s->check)) continue;
+        if (out) buf_printf(out, "%sstep %d: `%s`", n ? "\n" : "", s->id, s->check);
+        buf_init(&dw);
+        if (strstr(s->done_when, s->check)) buf_puts(&dw, s->done_when);
+        else buf_printf(&dw, "%s%s%s", s->done_when, *s->done_when ? "; " : "", s->check);
+        free(s->done_when);
+        s->done_when = xstrdup(buf_str(&dw));
+        buf_free(&dw);
+        free(s->check);
+        s->check = NULL;
+        n++;
+    }
+    return n;
+}
+
+/* A "check" that sh cannot parse is prose; say so in a way a small model can act on. */
+static int check_ok(const char *cmd, const char *where, char *err, size_t errlen)
+{
+    if (!*cmd || tplan_check_parses(cmd)) return 1;
+    snprintf(err, errlen,
+             "%s is not a shell command: \"%.200s\". A check is run by sh exactly as written "
+             "and must exit 0, e.g. \"swift build\" or \"test -f out.txt\". Put the command "
+             "there, or leave the check out and describe the condition in done_when.",
+             where, cmd);
+    return 0;
+}
+
 static int set_step(step_t *st, int id, const json_value *in, char *err, size_t errlen, int idx)
 {
     const char *title = json_get_str(in, "title", NULL);
@@ -726,7 +786,8 @@ static int set_step(step_t *st, int id, const json_value *in, char *err, size_t 
     st->done_when = trimdup(dw);
     st->note = xstrdup("");
     st->status = STEP_PENDING;
-    if (*json_get_str(in, "check", "")) st->check = trimdup(json_get_str(in, "check", ""));
+    /* no "check" here: at planning time it is too early to know the command. The model
+       gives it with step_done, when the work exists. */
     if (*json_get_str(in, "user_check", ""))
         st->ask = trimdup(json_get_str(in, "user_check", ""));
     return 0;
@@ -998,6 +1059,15 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
     if (!title || !*title) {
         snprintf(err, errlen, "Missing 'title': give the plan a short title.");
         return -1;
+    }
+    {
+        const json_value *cmds = json_get(in, "commands"), *c;
+        for (c = cmds && cmds->type == JSON_OBJECT ? cmds->u.kids.head : NULL; c; c = c->next) {
+            char where[96];
+            if (c->type != JSON_STRING) continue;
+            snprintf(where, sizeof where, "commands.%.60s", c->key ? c->key : "?");
+            if (!check_ok(c->u.str.s, where, err, errlen)) return -1;
+        }
     }
     if (steps && steps->type != JSON_ARRAY) {
         snprintf(err, errlen, "'steps' must be an array.");
@@ -2498,14 +2568,16 @@ void tplan_render_rules(buf_t *out)
         "it; you do the work of the CURRENT STEP only.\n"
         "- As soon as the step's work is done, call step_done with your report: what you did, "
         "what you found, the evidence (commands and their results). Do not run a command "
-        "again just to confirm it. tinycode then checks what it can (commands, files, "
-        "documents), closes the step and gives you the next one. (Stopping with the report "
-        "as plain text works too.)\n"
+        "again just to confirm it. When one shell command can prove the step (the build, the "
+        "tests, `test -f file`), give it as 'check': tinycode runs it itself and it must exit "
+        "0. tinycode then checks what it can (commands, files, documents), closes the step "
+        "and gives you the next one. (Stopping with the report as plain text works too.)\n"
         "- Later steps see only your report and the journal, not this conversation: put the "
         "facts they will need into the report.\n"
         "- Every step starts with a clean conversation: read again the files you need.\n"
         "- Do not start other steps and do not redesign the plan.\n"
-        "- When tinycode says a check failed, fix the cause and report again.\n"
+        "- When tinycode says a check failed, fix the cause and report again. If the check "
+        "command itself was wrong, report again with the right one.\n"
         "- A step has a limited number of tool calls. Do not repeat a command whose result "
         "you already have.\n"
         "- When tinycode says you repeat yourself or stops an attempt, take a different "

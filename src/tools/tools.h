@@ -27,6 +27,9 @@ const tool_def *tool_find(const char *name);
 #define TOOLS_TASKS     16  /* step_done (executing an approved plan) */
 #define TOOLS_ASK       64  /* ask_user too (plan_ask = 1) */
 #define TOOLS_NOWEB     32  /* leave out network tools */
+#define TOOLS_SRVSEARCH 128 /* web_search is Anthropic's server tool, not ours */
+/* Version of the Anthropic web search tool sent with TOOLS_SRVSEARCH. */
+void tools_set_server_search(const char *type);
 
 /* Build the "tools" array for the API. */
 json_value *tools_json(int flags);

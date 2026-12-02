@@ -28,6 +28,7 @@ typedef struct {
     int step_pause;           /* stop the step and hand over to the user */
     int step_reported;        /* the model called step_done (or keeps repeating a call) */
     char *step_report;        /* report given with step_done */
+    char *step_check;         /* command given with step_done: tinycode runs it (exit 0) */
     int step_stalled;         /* ...it was stopped for repeating calls */
     unsigned long long seen[64]; /* calls made in the step since the last file change */
     int nseen;
