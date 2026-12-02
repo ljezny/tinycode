@@ -351,8 +351,9 @@ pobídne, ať buď jedná, nebo odpoví.
   modelu kroky po jednom, každý s čistým kontextem: zadání, stav plánu, zprávy předchozích
   kroků a aktuální krok (`step_context = keep` nechává konverzaci běžet dál). Krok končí
   tím, že model zavolá `step_done` se zprávou, co udělal a zjistil (nebo prostě přestane
-  volat nástroje a zprávu napíše). Když model potřetí za sebou zavolá totéž, tinycode práci
-  přeruší a sám se zeptá, jestli je krok hotový. Zprávu
+  volat nástroje a zprávu napíše). Když model dvě odpovědi po sobě jen opakuje volání, která
+  už v kroku udělal (i střídavě: A, B, A, B…) a mezitím nezměnil žádný soubor, tinycode
+  práci přeruší a sám se zeptá, jestli je krok hotový. Zprávu
   tinycode uloží jako poznámku kroku – další kroky vidí jen ji a deník.
 - *Uzavření kroku rozhoduje tinycode,* v tomto pořadí:
   1. kontrolní příkaz kroku (`check` u kroku, nebo `commands` podle fáze) spustí sám;

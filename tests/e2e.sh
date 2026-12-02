@@ -422,11 +422,29 @@ run_tc -p "/plan resume d"
 stop_mock
 check "stepdone: tool offered" has "$T/log/req_1.json" '"name":"step_done","description"'
 check "stepdone: report saved" has "$T/work/plans/d.json" '"note":"f was created"'
-check "stepdone: repetition noticed" has "$T/err" 'bash called 3 times with the same input'
+check "stepdone: repetition noticed" has "$T/err" 'only repeats calls it already made'
 check "stepdone: verdict asked after repetition" has "$T/log/req_6.json" 'Is step 2 really finished'
 check "stepdone: last words become the report" has "$T/work/plans/d.json" '"note":"The build passed, step 2 is finished."'
 check "stepdone: plan completes" has "$T/err" 'plan complete'
 check "stepdone: no extra requests" [ ! -f "$T/log/req_7.json" ]
+
+# 21a2. a cycle of the same reads (A, B, A, B ...) is repetition too
+setup stepcycle
+mkdir -p "$T/work/plans"
+printf 'x\n' > "$T/work/a.txt"; printf 'y\n' > "$T/work/b.txt"
+printf '{"title":"Y","steps":[{"id":1,"title":"Look","done_when":"files read","status":"pending"}]}' > "$T/work/plans/y.json"
+two_reads() { { sse_head; msg_start; text_block 0 "Check done. Moving to step 2."; tool_block 1 "$2" read_file '{"path":"a.txt"}'; tool_block 2 "$3" read_file '{"path":"b.txt"}'; msg_end tool_use; } > "$1"; }
+two_reads "$S/resp_1" r1 r2
+two_reads "$S/resp_2" r3 r4
+two_reads "$S/resp_3" r5 r6
+yes 4
+start_mock "mode = auto"
+run_tc -p "/plan resume y"
+stop_mock
+check "stepcycle: noticed after two repeated rounds" has "$T/err" 'only repeats calls it already made'
+check "stepcycle: verdict asked" has "$T/log/req_4.json" 'Is step 1 really finished'
+check "stepcycle: step closed" has "$T/work/plans/y.json" '"note":"Check done. Moving to step 2."'
+check "stepcycle: no fifth request" [ ! -f "$T/log/req_5.json" ]
 
 # 21b. a step has a budget of tool calls; when it is used up the user decides
 setup planbudget

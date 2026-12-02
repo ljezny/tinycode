@@ -28,6 +28,9 @@ typedef struct {
     int step_pause;           /* stop the step and hand over to the user */
     int step_reported;        /* the model called step_done (or keeps repeating a call) */
     char *step_report;        /* report given with step_done */
+    unsigned long long seen[64]; /* calls made in the step since the last file change */
+    int nseen;
+    int stale_rounds;         /* responses in a row that only repeated earlier calls */
     char pause_why[300];
     int plan_done_shown;
     int ever_flags;           /* special tools used so far (kept for history) */

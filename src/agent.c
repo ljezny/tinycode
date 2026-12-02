@@ -1066,7 +1066,7 @@ static int run_loop(agent_t *a)
         char *system, *status;
         int rc, ntools = 0, interrupted = 0, hit_limit;
 
-        int progressed;
+        int progressed, fresh_calls = 0;
         agent_update_tools(a); /* plan phase may have changed the tool groups */
         set_output_limit(a);
         system = agent_system_prompt(a);
@@ -1179,13 +1179,20 @@ static int run_loop(agent_t *a)
                     same = 0;
                     last_sig = h;
                 }
-                if (same >= 2 && a->in_step) {
-                    /* a plan step: the model has nothing new to do - stop the work and
-                       let the executor ask whether the step is finished */
-                    ui_info("[%s called 3 times with the same input - checking whether the "
-                            "step is finished]", tname);
-                    a->step_reported = 1;
+                if (a->in_step) {
+                    /* a plan step: has this exact call been made already since the last
+                       file change? Then it brings nothing new. */
+                    int k, seen = 0;
                     same = 0;
+                    if (!err && (!strcmp(tname, "write_file") || !strcmp(tname, "edit_file")))
+                        a->nseen = 0;
+                    for (k = 0; k < a->nseen; k++)
+                        if (a->seen[k] == h) seen = 1;
+                    if (!seen) {
+                        fresh_calls++;
+                        a->seen[a->nseen % 64] = h;
+                        if (a->nseen < 64) a->nseen++;
+                    }
                 } else if (same >= 2) { /* third identical call in a row */
                     json_value *tb = json_object();
                     char m[300];
@@ -1257,6 +1264,18 @@ static int run_loop(agent_t *a)
         }
         if (a->approved_reset) return 0; /* plan approved: the executor takes over */
         if (a->step_pause) return RL_PAUSE;
+        if (a->in_step && ntools > 0) {
+            /* two responses in a row that only repeat earlier calls: the model has nothing
+               new to do - stop the work and let the executor ask whether the step is
+               finished */
+            a->stale_rounds = fresh_calls ? 0 : a->stale_rounds + 1;
+            if (a->stale_rounds >= 2 && !a->step_reported) {
+                ui_info("[the model only repeats calls it already made - checking whether "
+                        "the step is finished]");
+                a->step_reported = 1;
+                a->stale_rounds = 0;
+            }
+        }
         if (a->in_step && a->step_reported) return 0; /* step_done, or nothing new to do */
         if (a->in_step && a->cfg->step_budget > 0 && a->step_calls >= a->cfg->step_budget)
             return RL_BUDGET;
@@ -1677,6 +1696,8 @@ static void step_begin(agent_t *a, const step_t *s, int clear, const char *what,
     }
     buf_free(&m);
     a->step_calls = 0;
+    a->nseen = 0;
+    a->stale_rounds = 0;
 }
 
 /* The step cannot go on by itself: the user decides. Returns 'c' continue, 'd' close it as
