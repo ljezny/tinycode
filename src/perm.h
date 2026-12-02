@@ -14,6 +14,7 @@ typedef struct {
     int nalways;
     perm_readline_fn readline;
     int trusted;             /* workspace mode: free hand inside root */
+    int no_ask;              /* workspace mode: refuse what is outside without asking */
     char root[1024];         /* workspace root (real path) */
 } perm_t;
 

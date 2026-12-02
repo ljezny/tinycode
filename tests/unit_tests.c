@@ -816,7 +816,7 @@ static void test_tools(void)
     }
     /* tool groups (phase tools) */
     {
-        json_value *all = tools_json(0), *some = tools_json_for(TOOLS_TASKS, "read,bash");
+        json_value *all = tools_json(0), *some = tools_json_for(TOOLS_TASKS | TOOLS_ASK, "read,bash");
         const json_value *t;
         int has_write = 0, has_bash = 0, has_ask = 0, has_upd = 0;
         CHECK(tool_in_groups("write_file", "read,write") == 1);
@@ -1405,7 +1405,7 @@ static void test_taskplan(void)
         tplan_render_prompt(t6, &b);
         CHECK(strstr(b.p, "<journal>\n1. one\n   did: wrote a.c; ran `make` -> exit 0\n") != NULL);
         CHECK(strstr(b.p, "[step 1] parser is in src/p.c second line") != NULL);
-        CHECK(strstr(b.p, "ask_user") != NULL);
+        CHECK(strstr(b.p, "step_done") != NULL);
         buf_free(&b);
         CHECK(tplan_update(t6, 1, "done", "built", err, sizeof err) == 0);
         for (i = 0; i < 10; i++) {

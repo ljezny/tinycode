@@ -165,6 +165,8 @@ int config_set(config_t *c, const char *key, const char *value)
         tc_strlcpy(c->step_context, value, sizeof c->step_context);
     } else if (strcmp(key, "github_token") == 0) {
         tc_strlcpy(c->github_token, value, sizeof c->github_token);
+    } else if (strcmp(key, "plan_ask") == 0) {
+        c->plan_ask = parse_bool(value);
     } else if (strcmp(key, "step_budget") == 0) {
         c->step_budget = atoi(value);
     } else if (strcmp(key, "plan_remind") == 0) {

@@ -2508,5 +2508,6 @@ void tplan_render_rules(buf_t *out)
         "- When tinycode says a check failed, fix the cause and report again.\n"
         "- A step has a limited number of tool calls. Do not repeat a command whose result "
         "you already have.\n"
-        "- ask_user: only for a decision, information or access that only the user can give.\n");
+        "- When tinycode says you repeat yourself or stops an attempt, take a different "
+        "approach - do not try the same thing again.\n");
 }

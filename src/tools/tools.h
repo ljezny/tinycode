@@ -24,7 +24,8 @@ const tool_def *tool_find(const char *name);
 #define TOOLS_PLAN      2   /* exit_plan_mode */
 #define TOOLS_SKILL     4   /* skill */
 #define TOOLS_READONLY  8   /* only read-only tools (plan mode) */
-#define TOOLS_TASKS     16  /* ask_user (executing an approved plan) */
+#define TOOLS_TASKS     16  /* step_done (executing an approved plan) */
+#define TOOLS_ASK       64  /* ask_user too (plan_ask = 1) */
 #define TOOLS_NOWEB     32  /* leave out network tools */
 
 /* Build the "tools" array for the API. */

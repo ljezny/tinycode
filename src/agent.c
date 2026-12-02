@@ -58,7 +58,10 @@ void agent_update_tools(agent_t *a)
        prompt changes anyway, so the prompt cache is lost there regardless. */
     if (a->plan_mode) flags |= TOOLS_PLAN | TOOLS_READONLY;
     if (skills_count() > 0) flags |= TOOLS_SKILL;
-    if (a->tp && !a->plan_mode && tplan_is_open(a->tp)) flags |= TOOLS_TASKS;
+    if (a->tp && !a->plan_mode && tplan_is_open(a->tp)) {
+        flags |= TOOLS_TASKS;
+        if (a->cfg->plan_ask) flags |= TOOLS_ASK;
+    }
     /* phase_tools = filter (default): the tool list stays the same for the whole plan
        (changing it invalidates the prompt cache = full prefill); phase groups are
        enforced when a tool is called. hide: also leave other groups out of the list. */
@@ -523,9 +526,10 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
             buf_t ans;
             int qi = 0;
             buf_init(&ans);
-            if (!a->perm.interactive || !a->perm.readline) {
-                ui_tool_result("questions: no user available", 0);
-                return tool_result(id, "Nobody can answer questions in this non-interactive "
+            if (!a->perm.interactive || !a->perm.readline || !a->cfg->plan_ask) {
+                ui_tool_result("questions: not asked", 0);
+                return tool_result(id, "Nobody answers questions in this autonomous or "
+                                       "non-interactive "
                                        "session. Choose sensible defaults, state them in the "
                                        "requirements, and call create_plan again without "
                                        "questions.", 0);
@@ -627,10 +631,15 @@ static json_value *run_create_plan(agent_t *a, const char *id, const json_value 
         ui_tool_result(msg, 0);
         return tool_result(id, msg, 0);
     }
-    for (;;) {
-        ans = a->perm.readline("  Execute this plan? [y]es/[a]no / [n]o + feedback: ");
-        if (!ans || strchr("yYaAjJnN", ans[0]) || !strncmp(ans, "ok", 2)) break;
-        free(ans);
+    if (!a->cfg->plan_ask) {
+        ui_info("[plan approved automatically (plan_ask = 0) - executing]");
+        ans = xstrdup("y");
+    } else {
+        for (;;) {
+            ans = a->perm.readline("  Execute this plan? [y]es/[a]no / [n]o + feedback: ");
+            if (!ans || strchr("yYaAjJnN", ans[0]) || !strncmp(ans, "ok", 2)) break;
+            free(ans);
+        }
     }
     if (ans && ans[0] && (strchr("yYaAjJ", ans[0]) || !strncmp(ans, "ok", 2))) {
         free(ans);
@@ -701,6 +710,12 @@ static json_value *run_ask_user(agent_t *a, const char *id, const json_value *in
     if (!*q) {
         ui_tool_result("empty question", 1);
         return tool_result(id, "Error: 'question' is empty.", 1);
+    }
+    if (!a->cfg->plan_ask) {
+        ui_tool_result("autonomous run - not asked", 0);
+        return tool_result(id, "Nobody is asked in this autonomous run. Decide yourself: take "
+                               "the most sensible option, go on, and name the decision in "
+                               "your report.", 0);
     }
     if (can_ask(a)) {
         ui_newline();
@@ -937,7 +952,7 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     }
     if (!perm_check(&a->perm, name, t->readonly, input, reason, sizeof reason)) {
         ui_tool_result(reason, 1);
-        if (a->in_step && can_ask(a)) { /* the user said no: let them say what they want */
+        if (a->in_step && can_ask(a) && a->cfg->plan_ask) { /* the user said no: let them talk */
             a->step_pause = 1;
             snprintf(a->pause_why, sizeof a->pause_why, "you did not allow %s", name);
         }
@@ -1273,6 +1288,7 @@ static int run_loop(agent_t *a)
                 ui_info("[the model only repeats calls it already made - checking whether "
                         "the step is finished]");
                 a->step_reported = 1;
+                a->step_stalled = 1;
                 a->stale_rounds = 0;
             }
         }
@@ -1700,13 +1716,16 @@ static void step_begin(agent_t *a, const step_t *s, int clear, const char *what,
     a->stale_rounds = 0;
 }
 
-/* The step cannot go on by itself: the user decides. Returns 'c' continue, 'd' close it as
-   done, 's' skip it, 'p' pause the plan (always when nobody can be asked). */
+/* The step cannot go on by itself. Autonomous run (plan_ask = 0, the default): 'r' - the
+   executor starts the step over with a different approach, nobody is asked. Otherwise the
+   user decides: 'c' continue, 'd' close it as done, 's' skip it, 'p' pause the plan (always
+   when nobody can be asked). */
 static int user_decides(agent_t *a, const step_t *s, const char *why)
 {
     char q[200], *ans;
     int c = 'p';
     ui_info("[step %d (%s) %s]", s->id, s->title, why);
+    if (!a->cfg->plan_ask) return 'r';
     if (!can_ask(a)) {
         snprintf(a->pause_why, sizeof a->pause_why, "%.250s", why);
         return 'p';
@@ -1735,6 +1754,7 @@ static int step_work(agent_t *a, const step_t *s, int *choice)
         a->in_step = 1;
         a->step_pause = 0;
         a->step_reported = 0;
+        a->step_stalled = 0;
         free(a->step_report);
         a->step_report = NULL;
         rc = run_loop(a);
@@ -1760,6 +1780,72 @@ static void close_step(agent_t *a, step_t *s, int status, const char *note)
     agent_plan_changed(a);
 }
 
+#define STEP_TRIES 3
+
+/* Autonomous run: the attempt at the step went nowhere (budget used up, or it cannot be
+   closed). Start it over in a clean conversation with the order to take a different
+   approach. After STEP_TRIES attempts the step is given up and the plan goes on.
+   1 = started over, 0 = given up (the step is closed as skipped). */
+static int step_retry(agent_t *a, step_t *s, int *tries, const char *why)
+{
+    buf_t what, extra;
+    if (++*tries >= STEP_TRIES) {
+        char note[400];
+        snprintf(note, sizeof note, "NOT FINISHED - given up after %d attempts: %.300s",
+                 STEP_TRIES, why);
+        close_step(a, s, STEP_SKIPPED, note);
+        ui_info("[step %d given up after %d attempts - the plan goes on]", s->id, STEP_TRIES);
+        return 0;
+    }
+    ui_info("[step %d: attempt %d of %d - starting over with a different approach]", s->id,
+            *tries + 1, STEP_TRIES);
+    buf_init(&what);
+    buf_init(&extra);
+    buf_printf(&what, "Do step %d now: %s.", s->id, s->title);
+    buf_printf(&extra, "tinycode stopped your previous attempt at this step: %s.\nWhat that "
+                       "attempt did is in the journal of the step below. Do NOT repeat it - "
+                       "take a different approach.", why);
+    step_begin(a, s, 1, what.p, extra.p, NULL);
+    buf_free(&what);
+    buf_free(&extra);
+    return 1;
+}
+
+static void req_brief(buf_t *what, const req_t *q)
+{
+    buf_reset(what);
+    buf_printf(what, "Verify requirement %s now: %s\nAcceptance criterion: %s\nCheck it "
+                     "with tools (run the command, look at the output or the code) - do "
+                     "not rely on memory. If it is not met, fix it and check again. Then "
+                     "report what you ran and what it showed.",
+               q->id, q->text, q->acceptance);
+}
+
+/* The same for one requirement of the verification step. 0 = given up: it stays failed. */
+static int req_retry(agent_t *a, step_t *s, req_t *q, int *tries, const char *why)
+{
+    buf_t what, extra;
+    char err[300];
+    if (++*tries >= 2) {
+        char ev[400];
+        snprintf(ev, sizeof ev, "NOT VERIFIED after %d attempts: %.300s", *tries, why);
+        tplan_verify_req(a->tp, q->id, "failed", ev, err, sizeof err);
+        agent_plan_changed(a);
+        ui_info("[requirement %s not verified - the plan goes on]", q->id);
+        return 0;
+    }
+    ui_info("[requirement %s: starting over with a different approach]", q->id);
+    buf_init(&what);
+    buf_init(&extra);
+    req_brief(&what, q);
+    buf_printf(&extra, "tinycode stopped your previous attempt: %s.\nDo NOT repeat it - take "
+                       "a different approach.", why);
+    step_begin(a, s, 1, what.p, extra.p, NULL);
+    buf_free(&what);
+    buf_free(&extra);
+    return 1;
+}
+
 /* The generated verification step: every open requirement is checked on its own - by the
    user when it is marked manual, otherwise by the model in a conversation of its own that
    ends with a yes/no verdict. */
@@ -1770,12 +1856,12 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
     for (i = 0; i < a->tp->nreq; i++) {
         req_t *q = &a->tp->reqs[i];
         buf_t what, problem, rep;
-        int attempts = 0, rc, choice;
+        int attempts = 0, rtries = 0, rc, choice;
         if (q->status != REQ_PENDING && q->status != REQ_FAILED) continue;
         if (tc_interrupted) return LLM_EINTR;
-        if (q->manual && !can_ask(a)) {
-            tplan_verify_req(a->tp, q->id, "deferred", "needs the user's own check - nobody "
-                             "could be asked in this non-interactive run", err, sizeof err);
+        if (q->manual && (!can_ask(a) || !a->cfg->plan_ask)) {
+            tplan_verify_req(a->tp, q->id, "deferred", "for the user to check - nobody is "
+                             "asked in an autonomous or non-interactive run", err, sizeof err);
             agent_plan_changed(a);
             continue;
         }
@@ -1828,11 +1914,7 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
             continue;
         }
         ui_info("[requirement %s: %s]", q->id, q->text);
-        buf_printf(&what, "Verify requirement %s now: %s\nAcceptance criterion: %s\nCheck it "
-                          "with tools (run the command, look at the output or the code) - do "
-                          "not rely on memory. If it is not met, fix it and check again. Then "
-                          "stop and report what you ran and what it showed.",
-                   q->id, q->text, q->acceptance);
+        req_brief(&what, q);
         step_begin(a, s, clear, what.p, NULL, user);
         user = NULL;
         clear = !keep;
@@ -1843,6 +1925,13 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
                 buf_free(&what);
                 buf_free(&problem);
                 return rc;
+            }
+            if (choice == 'r') {
+                if (req_retry(a, s, q, &rtries, "it used up its tool calls without finishing")) {
+                    attempts = 0;
+                    continue;
+                }
+                break;
             }
             if (choice) {
                 tplan_verify_req(a->tp, q->id, "deferred", choice == 'd'
@@ -1882,6 +1971,13 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
                     buf_free(&problem);
                     return EX_PAUSE;
                 }
+                if (c == 'r') {
+                    if (req_retry(a, s, q, &rtries, why)) {
+                        attempts = 0;
+                        continue;
+                    }
+                    break;
+                }
                 if (c != 'c') {
                     tplan_verify_req(a->tp, q->id, "deferred", "accepted by the user", err,
                                      sizeof err);
@@ -1891,8 +1987,9 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
             }
             buf_reset(&what);
             buf_printf(&what, "[tinycode] Requirement %s is not verified yet: %s. Make it hold "
-                              "(fix the code, or check it properly), then report again. If only "
-                              "the user can help, call ask_user.", q->id, problem.p);
+                              "(fix the code, or check it properly), then report again.%s",
+                       q->id, problem.p, a->cfg->plan_ask
+                           ? " If only the user can help, call ask_user." : "");
             append_user_text(a, what.p);
         }
         agent_plan_changed(a);
@@ -1904,8 +2001,11 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
         snprintf(note, sizeof note, "%d/%d requirements verified or deferred",
                  tplan_reqs_verified(a->tp), a->tp->nreq);
         if (tplan_update(a->tp, s->id, "done", note, err, sizeof err) != 0) {
-            snprintf(a->pause_why, sizeof a->pause_why, "%.250s", err);
-            return EX_PAUSE;
+            if (a->cfg->plan_ask) {
+                snprintf(a->pause_why, sizeof a->pause_why, "%.250s", err);
+                return EX_PAUSE;
+            }
+            close_step(a, s, STEP_DONE, err); /* autonomous: the plan ends, the gaps are listed */
         }
         agent_plan_changed(a);
     }
@@ -1916,7 +2016,7 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
 static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
 {
     const phase_t *ph = tplan_step_phase(a->tp, s);
-    int has_check = s->check && *s->check, attempts = 0, rc = EX_OK;
+    int has_check = s->check && *s->check, attempts = 0, tries = 0, rc = EX_OK;
     char err[1200];
     buf_t what, extra, problem;
     if (s->status != STEP_ACTIVE) {
@@ -1965,6 +2065,13 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
         int choice;
         rc = step_work(a, s, &choice);
         if (rc != EX_OK) break;
+        if (choice == 'r') {
+            if (step_retry(a, s, &tries, "it used up its tool calls without finishing")) {
+                attempts = 0;
+                continue;
+            }
+            break;
+        }
         if (choice == 'd') {
             close_step(a, s, STEP_DONE, "closed by the user (not checked by tinycode)");
             break;
@@ -2003,13 +2110,23 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                 buf_free(&rep);
                 break;
             }
-            if (rc == 0) buf_puts(&problem, "you answered that it is not finished");
+            if (rc == 0)
+                buf_puts(&problem, a->step_stalled
+                    ? "you answered that it is not finished, yet you only repeat calls whose "
+                      "results you already have. Take a different approach"
+                    : "you answered that it is not finished");
             rc = EX_OK;
         }
         /* 3. what the plan demands of the step: documents, commands run, files read */
         if (!problem.len && tplan_update(a->tp, s->id, "done", rep.p, err, sizeof err) != 0)
             buf_puts(&problem, err);
-        if (!problem.len && s->ask && *s->ask && can_ask(a)) { /* 4. only a person can tell */
+        if (!problem.len && s->ask && *s->ask && !(can_ask(a) && a->cfg->plan_ask) && s->note) {
+            buf_t n; /* autonomous: nobody is asked; it is listed at the end of the plan */
+            buf_init(&n);
+            buf_printf(&n, "%s [for the user to check: %s]", s->note, s->ask);
+            free(s->note);
+            s->note = buf_detach(&n);
+        } else if (!problem.len && s->ask && *s->ask) { /* 4. only a person can tell */
             char *ans, *fb = NULL;
             ui_newline();
             printf("  %sstep %d:%s %s\n", c_bold(), s->id, c_reset(), s->ask);
@@ -2050,6 +2167,14 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                 rc = EX_PAUSE;
                 break;
             }
+            if (c == 'r') {
+                if (step_retry(a, s, &tries, why)) {
+                    attempts = 0;
+                    continue;
+                }
+                rc = EX_OK;
+                break;
+            }
             if (c != 'c') {
                 close_step(a, s, c == 'd' ? STEP_DONE : STEP_SKIPPED, c == 'd'
                            ? "closed by the user (not checked by tinycode)"
@@ -2061,8 +2186,9 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
         }
         buf_reset(&what);
         buf_printf(&what, "[tinycode] Step %d is not finished: %s\nKeep working on it until it "
-                          "holds, then report again. If only the user can help, call ask_user.",
-                   s->id, problem.p);
+                          "holds, then report again.%s",
+                   s->id, problem.p, a->cfg->plan_ask
+                       ? " If only the user can help, call ask_user." : "");
         append_user_text(a, what.p);
     }
     buf_free(&what);
@@ -2081,6 +2207,7 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
     for (i = 0; i < a->tp->n; i++) /* the user is back: blocked steps go on */
         if (a->tp->steps[i].status == STEP_BLOCKED) a->tp->steps[i].status = STEP_ACTIVE;
     a->pause_why[0] = 0;
+    a->perm.no_ask = !a->cfg->plan_ask; /* autonomous: outside the workspace = refused */
     while (a->tp && tplan_is_open(a->tp)) {
         step_t *cur = tplan_current(a->tp);
         if (tc_interrupted) {
@@ -2095,6 +2222,7 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
     }
     a->in_step = 0;
     a->step_pause = 0;
+    a->perm.no_ask = 0;
     agent_update_tools(a);
     if (!a->tp) return rc;
     if (rc == EX_OK && !tplan_is_open(a->tp)) {
@@ -2102,6 +2230,20 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
             a->plan_done_shown = 1;
             agent_plan_show(a, 0);
             ui_info("[plan complete: %s (%s)]", a->tp->title, a->tp->path_md);
+            for (i = 0; i < a->tp->n; i++) { /* what the autonomous run left open */
+                const step_t *s = &a->tp->steps[i];
+                if (s->status == STEP_SKIPPED && !strncmp(s->note, "NOT FINISHED", 12))
+                    ui_info("  ! step %d (%s): %s", s->id, s->title, s->note);
+                else if (s->ask && *s->ask && strstr(s->note, "[for the user to check:"))
+                    ui_info("  ? check yourself (step %d): %s", s->id, s->ask);
+            }
+            for (i = 0; i < a->tp->nreq; i++) {
+                const req_t *q = &a->tp->reqs[i];
+                if (q->status == REQ_FAILED)
+                    ui_info("  ! requirement %s not verified: %s", q->id, q->text);
+                else if (q->status == REQ_DEFERRED && q->manual)
+                    ui_info("  ? check yourself (%s): %s - %s", q->id, q->text, q->acceptance);
+            }
         }
         return 0;
     }

@@ -32,6 +32,7 @@ typedef struct {
     int show_thinking;
     int compact_at;
     int plan_remind;       /* (unused, kept so old configs load) */
+    int plan_ask;          /* 1 = ask the user (approval, stuck steps, user checks); 0 = autonomous */
     int step_budget;       /* tool calls a plan step may use before the user is asked */
     int web_tools;         /* GitHub / web_fetch tools enabled */
     char github_token[256];

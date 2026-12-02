@@ -327,7 +327,7 @@ json_value *tools_json_for(int flags, const char *groups)
     }
     if (flags & TOOLS_TASKS) {
         json_push(arr, mk_tool("step_done", DONE_DESC, DONE_SCHEMA));
-        json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));
+        if (flags & TOOLS_ASK) json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));
     }
     if (flags & TOOLS_GOAL) json_push(arr, mk_tool(GOAL_TOOL_NAME, GOAL_DESC, GOAL_SCHEMA));
     return arr;

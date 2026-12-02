@@ -137,7 +137,7 @@ anthropic.model = claude-sonnet-5-5
 # lan.model = muj-model
 ```
 
-Globálně ještě `compact_at = 80`, `plans_dir = plans`, `step_budget = 25`,
+Globálně ještě `compact_at = 80`, `plans_dir = plans`, `step_budget = 25`, `plan_ask = 0`,
 `phase_tools = 1`, `step_context = auto`, `repo_map = 1` (viz níže).
 
 Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, `detect_context`
@@ -343,8 +343,8 @@ pobídne, ať buď jedná, nebo odpoví.
   odmítne a modelu řekne, co opravit. Fáze s `?` (např. `docs?`) je volitelná.
 - *Schválený plán je pevný a řídí ho tinycode:* plánovací a prováděcí režim mají každý
   vlastní sadu nástrojů. Při plánování jen čtecí nástroje (soubory, web, GitHub)
-  a `choose_plan_type` / `create_plan`; při provádění všechny pracovní nástroje a dva
-  plánové nástroje: `step_done` (krok je hotový) a `ask_user` (otázka na uživatele). Model nemá čím plán měnit ani čím kroky odškrtávat – plán mění
+  a `choose_plan_type` / `create_plan`; při provádění všechny pracovní nástroje a plánový
+  nástroj `step_done` (krok je hotový); s `plan_ask = 1` i `ask_user` (otázka na uživatele). Model nemá čím plán měnit ani čím kroky odškrtávat – plán mění
   jen uživatel (`/todo`). Sady se přepínají jen při vstupu do `/plan` a při schválení, kdy se
   mění i system prompt, takže to nestojí žádný prefill navíc.
 - *Krok = samostatná konverzace:* po schválení tinycode zahodí plánovací konverzaci a dává
@@ -363,16 +363,25 @@ pobídne, ať buď jedná, nebo odpoví.
   3. podmínky šablony (dokument fáze, úspěšný příkaz, přečtené soubory, reprodukce);
   4. `user_check` u kroku: otázka pro uživatele, kterou umí posoudit jen člověk („Otevřelo
      se okno aplikace?“). Odpověď „ne“ s popisem jde modelu jako zadání opravy.
-- *Rozpočet kroku:* krok smí použít `step_budget` volání nástrojů (výchozí 25). Když je
-  vyčerpá, nebo když ho tinycode ani na třetí zprávu neumí uzavřít, rozhodne uživatel:
-  pokračovat, označit jako hotový, přeskočit, nebo plán pozastavit. Neinteraktivně (`-p`)
-  se plán pozastaví. Žádné textové připomínky ani detekce opakování – smyčka skončí
-  otázkou na tebe.
-- *`ask_user`:* když model potřebuje rozhodnutí, údaj nebo přístup, zeptá se a tinycode ti
-  otázku rovnou položí. Bez odpovědi se krok zablokuje a plán se pozastaví.
-- *Pozastavený plán:* napiš zprávu – jde modelu k aktuálnímu kroku a plán pokračuje – nebo
-  `/plan resume`. Plán se pozastaví i tehdy, když modelu nepovolíš příkaz. `/plan load`
-  plán jen načte (pro `/todo`).
+- *Autonomní běh (výchozí, `plan_ask = 0`):* tinycode se na nic neptá a plán vždy dojede
+  do konce.
+  - Navržený plán se schválí sám; otázky modelu před plánem se nekladou (zvolí si výchozí).
+  - Krok smí použít `step_budget` volání nástrojů (výchozí 25). Když je vyčerpá, nebo když
+    ho tinycode ani na třetí zprávu neumí uzavřít, **spustí krok znovu** s čistým kontextem
+    a pokynem „předchozí pokus nikam nevedl, co dělal, je v deníku – zvol jiný postup“.
+    Po třech pokusech krok označí jako nedokončený a plán pokračuje dalším krokem.
+  - Co je mimo pracovní složku (workspace), se odmítne bez dotazu; uvnitř složky má model
+    volnou ruku.
+  - `user_check` a požadavky `manual` se nekladou, jen se zapíšou.
+  - Na konci tinycode vypíše, co zůstalo otevřené: nedokončené kroky, neověřené požadavky
+    a co máš zkontrolovat sám.
+- *S dotazy (`plan_ask = 1`):* plán schvaluješ ty; u vyčerpaného rozpočtu nebo neuzavíratelného
+  kroku rozhodneš (pokračovat, hotovo, přeskočit, pozastavit); model má nástroj `ask_user`;
+  `user_check` a `manual` se ptají tebe; zamítnuté oprávnění plán pozastaví. Neinteraktivně
+  (`-p`) se plán místo dotazu pozastaví.
+- *Pozastavený plán* (Ctrl-C, chyba spojení, nebo dotaz s `plan_ask = 1`): napiš zprávu – jde
+  modelu k aktuálnímu kroku a plán pokračuje – nebo `/plan resume`. `/plan load` plán jen
+  načte (pro `/todo`).
 - *Deník:* tinycode u aktuálního kroku sám zapisuje, co model udělal (čtené, zapsané a upravené
   soubory, spuštěné příkazy s výsledkem), a ukládá zprávy kroků. Deník je v plánu (`.json`,
   `.md`) a model ho vidí v každém požadavku, takže po `/compact` nebo `/plan resume` ví, co

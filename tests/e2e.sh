@@ -66,6 +66,7 @@ mock.base_url = http://127.0.0.1:$PORT
 mock.model = test-model
 mock.api_key = test-key
 ollama.base_url = http://127.0.0.1:1
+plan_ask = 1
 $1
 EOF
 }
@@ -445,6 +446,51 @@ check "stepcycle: noticed after two repeated rounds" has "$T/err" 'only repeats 
 check "stepcycle: verdict asked" has "$T/log/req_4.json" 'Is step 1 really finished'
 check "stepcycle: step closed" has "$T/work/plans/y.json" '"note":"Check done. Moving to step 2."'
 check "stepcycle: no fifth request" [ ! -f "$T/log/req_5.json" ]
+
+# 21a3. autonomous run (plan_ask = 0, the default): nobody is asked
+setup autoplan
+freeform
+resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Make files\",\"filename\":\"make-files\",\"questions\":[\"Which files?\"],\"steps\":$STEPS}"
+resp_tool "$S/resp_2" p2 create_plan "{\"title\":\"Make files\",\"filename\":\"make-files\",\"steps\":$STEPS}"
+resp_text "$S/resp_3" "cc ran fine"
+yes 4
+resp_text "$S/resp_5" "a.txt written"
+yes 6
+start_mock "mode = auto
+plan_ask = 0"
+run_tc_stdin '/plan feature make files\n/exit\n'
+stop_mock
+check "autoplan: questions not asked" has "$T/log/req_2.json" 'Nobody answers questions'
+check "autoplan: approved without asking" has "$T/out" 'plan approved automatically'
+check "autoplan: no ask_user tool" hasnt "$T/log/req_3.json" '"name":"ask_user","description"'
+check "autoplan: step_done tool" has "$T/log/req_3.json" '"name":"step_done","description"'
+check "autoplan: plan completes" has "$T/out" 'plan complete'
+
+setup autoretry
+mkdir -p "$T/work/plans"
+printf '{"title":"A","steps":[{"id":1,"title":"Hard","done_when":"never","status":"pending"},{"id":2,"title":"Easy","done_when":"ok","status":"pending","user_check":"Does it look right?"}]}' > "$T/work/plans/a.json"
+for i in 1 2 3 4 5 6; do resp_tool "$S/resp_$i" b$i bash "{\"command\":\"echo $i\"}"; done
+resp_tool "$S/resp_7" a1 ask_user '{"question":"Which colour?"}'
+resp_text "$S/resp_8" "easy done"
+yes 9
+start_mock "mode = auto
+plan_ask = 0
+step_budget = 2"
+run_tc_stdin '/plan resume a\n/exit\n'
+stop_mock
+check "autoretry: second attempt announced" has "$T/out" 'step 1: attempt 2 of 3 - starting over with a different approach'
+check "autoretry: told to change approach" has "$T/log/req_3.json" 'Do NOT repeat it - take a different approach'
+check "autoretry: second attempt starts clean" hasnt "$T/log/req_3.json" '"type":"tool_use"'
+check "autoretry: journal of the first attempt visible" has "$T/log/req_3.json" 'ran `echo 1` -> exit 0'
+check "autoretry: given up after three attempts" has "$T/out" 'step 1 given up after 3 attempts - the plan goes on'
+check "autoretry: marked not finished" has "$T/work/plans/a.json" '"status":"skipped","note":"NOT FINISHED - given up after 3 attempts'
+check "autoretry: the plan goes on" has "$T/log/req_7.json" 'Do step 2 now: Easy'
+check "autoretry: ask_user answered by tinycode" has "$T/log/req_8.json" 'Nobody is asked in this autonomous run'
+check "autoretry: user check not asked, recorded" has "$T/work/plans/a.json" 'easy done \[for the user to check: Does it look right?\]'
+check "autoretry: plan completes" has "$T/out" 'plan complete'
+check "autoretry: open points listed" has "$T/out" '! step 1 (Hard): NOT FINISHED'
+check "autoretry: user checks listed" has "$T/out" '? check yourself (step 2): Does it look right?'
+check "autoretry: no prompt" hasnt "$T/out" 'ontinue working'
 
 # 21b. a step has a budget of tool calls; when it is used up the user decides
 setup planbudget

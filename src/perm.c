@@ -276,6 +276,12 @@ int perm_check(perm_t *p, const char *tool, int readonly, const json_value *inpu
     }
     for (i = 0; i < p->nalways; i++)
         if (strcmp(p->always[i], tool) == 0 && !why[0]) return 1;
+    if (p->no_ask && p->trusted && why[0]) {
+        snprintf(reason, reason_len,
+                 "Not allowed: %s (%s). This run works only inside the workspace %s - find "
+                 "another way that stays inside it.", tool, why, p->root);
+        return 0;
+    }
     if (!p->interactive || !p->readline) {
         if (why[0])
             snprintf(reason, reason_len,
