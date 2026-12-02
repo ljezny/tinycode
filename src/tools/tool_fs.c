@@ -188,6 +188,78 @@ int tool_write_file(const json_value *in, buf_t *out)
     return 0;
 }
 
+/* remember: one bullet into the "## Notes" section of TINYCODE.md (created when missing;
+   the section when missing is added at the end). */
+int tool_remember(const json_value *in, buf_t *out)
+{
+    static const char HEAD[] = "## Notes";
+    const char *note, *p, *e, *sec = NULL, *at;
+    char *data;
+    size_t len = 0, i;
+    buf_t item, nb;
+    if (need_str(in, "note", &note, out)) return -1;
+    while (*note == ' ' || *note == '\n' || *note == '\t' || *note == '-') note++;
+    e = note + strlen(note);
+    while (e > note && (e[-1] == ' ' || e[-1] == '\n' || e[-1] == '\t' || e[-1] == '\r')) e--;
+    if (e == note) {
+        buf_puts(out, "Error: the note is empty.");
+        return -1;
+    }
+    buf_init(&item); /* "- note"; further lines indented so they stay in the bullet */
+    buf_puts(&item, "- ");
+    for (p = note; p < e; p++) {
+        if (*p == '\r') continue;
+        buf_putc(&item, *p);
+        if (*p == '\n') buf_puts(&item, "  ");
+    }
+    data = tc_read_file(TC_MEMORY_FILE, &len);
+    if (data && strstr(data, buf_str(&item))) {
+        buf_printf(out, "Already in %s.", TC_MEMORY_FILE);
+        buf_free(&item);
+        free(data);
+        return 0;
+    }
+    /* the Notes section: a line that is exactly the heading */
+    for (p = data; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : p + strlen(p)) {
+        size_t l = strcspn(p, "\r\n");
+        if (l == sizeof HEAD - 1 && !strncmp(p, HEAD, l)) sec = p;
+    }
+    buf_init(&nb);
+    if (sec) { /* insert at the end of the section: before the next heading or the end */
+        at = data + len;
+        for (p = strchr(sec, '\n'); p; p = strchr(p + 1, '\n'))
+            if (p[1] == '#') {
+                at = p + 1;
+                break;
+            }
+        i = (size_t)(at - data);
+        while (i > 0 && (data[i - 1] == '\n' || data[i - 1] == '\r')) i--; /* blank lines */
+        buf_append(&nb, data, i);
+        buf_printf(&nb, "\n%s\n", buf_str(&item));
+        if (*at) buf_printf(&nb, "\n%s", at);
+    } else {
+        if (data && len) {
+            buf_append(&nb, data, len);
+            buf_puts(&nb, data[len - 1] == '\n' ? "\n" : "\n\n");
+        } else {
+            buf_puts(&nb, "# Project notes\n\n");
+        }
+        buf_printf(&nb, "%s\n\n%s\n", HEAD, buf_str(&item));
+    }
+    free(data);
+    if (tc_write_file(TC_MEMORY_FILE, buf_str(&nb), nb.len) != 0) {
+        buf_printf(out, "Error: cannot write %s: %s", TC_MEMORY_FILE, strerror(errno));
+        buf_free(&item);
+        buf_free(&nb);
+        return -1;
+    }
+    buf_printf(out, "Saved to %s (section %s). It is part of your instructions from now on.",
+               TC_MEMORY_FILE, HEAD);
+    buf_free(&item);
+    buf_free(&nb);
+    return 0;
+}
+
 static size_t count_occ(const char *hay, size_t hlen, const char *needle, size_t nlen)
 {
     size_t c = 0, i = 0;

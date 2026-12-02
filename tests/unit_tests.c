@@ -986,6 +986,35 @@ static void test_tools(void)
         json_free(in);
     }
 
+    /* remember: the project memory is the "## Notes" section of TINYCODE.md */
+    {
+        char *d;
+        size_t n;
+        rc = run(tool_remember, "{\"note\":\"  parse_cfg(path, &cfg) returns 0 on success\\n\"}", &out);
+        CHECK(rc == 0 && strstr(out.p, "Saved to TINYCODE.md") != NULL);
+        d = tc_read_file("TINYCODE.md", &n);
+        CHECK(d && !strcmp(d, "# Project notes\n\n## Notes\n\n- parse_cfg(path, &cfg) returns 0 on success\n"));
+        free(d);
+        rc = run(tool_remember, "{\"note\":\"parse_cfg(path, &cfg) returns 0 on success\"}", &out);
+        CHECK(rc == 0 && strstr(out.p, "Already in") != NULL);
+        /* an existing file: the note goes to the end of the Notes section, not of the file */
+        CHECK(tc_write_file("TINYCODE.md", "# App\n\nBuild: make\n\n## Notes\n\n- one\n\n## Style\n\ntabs\n", 52) == 0);
+        rc = run(tool_remember, "{\"note\":\"two\\nmore\"}", &out);
+        CHECK(rc == 0);
+        d = tc_read_file("TINYCODE.md", &n);
+        CHECK(d && !strcmp(d, "# App\n\nBuild: make\n\n## Notes\n\n- one\n- two\n  more\n\n## Style\n\ntabs\n"));
+        free(d);
+        /* no Notes section yet: added at the end */
+        CHECK(tc_write_file("TINYCODE.md", "# App\n\nBuild: make", 18) == 0);
+        rc = run(tool_remember, "{\"note\":\"three\"}", &out);
+        d = tc_read_file("TINYCODE.md", &n);
+        CHECK(rc == 0 && d && !strcmp(d, "# App\n\nBuild: make\n\n## Notes\n\n- three\n"));
+        free(d);
+        rc = run(tool_remember, "{\"note\":\"  \"}", &out);
+        CHECK(rc != 0);
+        unlink("TINYCODE.md");
+    }
+
     buf_free(&out);
     CHECK(chdir(oldcwd) == 0);
     {

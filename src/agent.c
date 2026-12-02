@@ -178,6 +178,9 @@ char *agent_system_prompt(agent_t *a)
         "reply - write them directly with write_file/edit_file. Write big files in parts "
         "(write_file, then write_file with append=true).\n"
         "- If a tool call is denied, do not retry it; ask the user what to do.\n"
+        "- When the user asks you to remember something about this project (how a function "
+        "is used, a convention, a command), call remember: the note goes to TINYCODE.md in "
+        "this folder, which you get at the start of every session.\n"
         "- When finished, reply with a short summary of what you did.\n");
 
     if (!getcwd(cwd, sizeof cwd)) tc_strlcpy(cwd, ".", sizeof cwd);

@@ -7,7 +7,7 @@ i na PowerPC iMacu G4 s Mac OS X 10.4/10.5.
 - **Modely:** Anthropic API (`api.anthropic.com`, HTTPS) a **Ollama** (≥ 0.14) přes
   stejné Messages API (`/v1/messages`). Ollama v LAN jede přes čisté HTTP,
   takže na starém stroji nepotřebuje TLS.
-- **Nástroje:** `bash`, `read_file`, `write_file`, `edit_file`, `list_dir`, `grep`, `glob`,
+- **Nástroje:** `bash`, `read_file`, `write_file`, `edit_file`, `remember`, `list_dir`, `grep`, `glob`,
   `repo_map`, `web_search`, `github_search_code`, `github_search_repos`, `github_read`, `web_fetch`,
   `download`.
 - **Příkazy:** `/plan`, `/goal`, skilly (`/skills`, `/<skill>`), `/compact`, `/model`, `/profile`, `/models`, `/mode`,
@@ -406,6 +406,12 @@ pobídne, ať buď jedná, nebo odpoví.
 
 **Instrukce pro projekt:** `TINYCODE.md` v aktuálním adresáři a `~/.tinycode/TINYCODE.md`
 se přidávají do system promptu (obdoba `CLAUDE.md`).
+
+**Paměť projektu:** řekni „zapamatuj si, jak se pracuje s funkcí xyz“ a model zavolá
+nástroj `remember`. Poznámka se zapíše jako odrážka do sekce `## Notes` v `TINYCODE.md`
+v aktuální složce (soubor i sekce se založí, když chybí). Protože se `TINYCODE.md` čte do
+system promptu při každém požadavku, model poznámku vidí hned a v každé další session.
+Poznámky upravíš nebo smažeš ručně v souboru (nebo to model udělá přes `edit_file`).
 
 **Když TLS nejde (TLS=none build):** nasměruj `anthropic.base_url` na
 `http://` TLS proxy na jiném stroji, např. `stunnel` v klientském režimu

@@ -58,6 +58,18 @@ static const tool_def TOOLS[] = {
      "\"replace_all\":{\"type\":\"boolean\",\"description\":\"Replace every occurrence\"}"
      "},\"required\":[\"path\",\"old_string\",\"new_string\"]}",
      0, tool_edit_file, 0},
+    {"remember",
+     "Save a note to the project memory: the '## Notes' section of TINYCODE.md in the "
+     "working directory. You get that file at the start of every session, so use it for "
+     "what must not be forgotten: how a function or module is used, a convention, a build "
+     "or test command, a decision of the user. Call it when the user asks you to remember "
+     "something. One self-contained fact per call, written so it makes sense without this "
+     "conversation. To change or remove a note, edit TINYCODE.md with edit_file.",
+     "{\"type\":\"object\",\"properties\":{"
+     "\"note\":{\"type\":\"string\",\"description\":\"The fact to remember, e.g. 'parse_cfg(path, "
+     "&cfg) returns 0 on success; call cfg_free afterwards'\"}"
+     "},\"required\":[\"note\"]}",
+     0, tool_remember, 0},
     {"list_dir",
      "List a directory. Directories are shown with a trailing '/'.",
      "{\"type\":\"object\",\"properties\":{"
@@ -282,7 +294,9 @@ static const char *tool_group(const tool_def *t)
 {
     if (t->network) return "web";
     if (!strcmp(t->name, "bash")) return "bash";
-    if (!strcmp(t->name, "write_file") || !strcmp(t->name, "edit_file")) return "write";
+    if (!strcmp(t->name, "write_file") || !strcmp(t->name, "edit_file") ||
+        !strcmp(t->name, "remember"))
+        return "write";
     return "read";
 }
 
@@ -356,7 +370,7 @@ json_value *tools_json_for(int flags, const char *groups)
 void tool_summary(const char *name, const json_value *input, buf_t *out)
 {
     const char *arg = NULL;
-    static const char *const keys[] = {"command", "query", "url", "path", "pattern", "status", "title", "filename", "name", "text", NULL};
+    static const char *const keys[] = {"command", "query", "url", "path", "pattern", "status", "title", "filename", "name", "text", "note", NULL};
     int i;
     for (i = 0; keys[i] && !arg; i++) arg = json_get_str(input, keys[i], NULL);
     buf_puts(out, name);

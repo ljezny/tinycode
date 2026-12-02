@@ -40,6 +40,9 @@ static void show_details(const char *tool, const json_value *in)
 {
     if (strcmp(tool, "bash") == 0) {
         show_lines("$ ", c_yellow(), json_get_str(in, "command", ""), 10);
+    } else if (strcmp(tool, "remember") == 0) {
+        printf("    %sremember in TINYCODE.md%s\n", c_yellow(), c_reset());
+        show_lines("+ ", c_green(), json_get_str(in, "note", ""), 8);
     } else if (strcmp(tool, "write_file") == 0) {
         printf("    %swrite %s%s\n", c_yellow(), json_get_str(in, "path", "?"), c_reset());
         show_lines("+ ", c_green(), json_get_str(in, "content", ""), 8);
@@ -269,6 +272,8 @@ int perm_check(perm_t *p, const char *tool, int readonly, const json_value *inpu
         if (!strcmp(tool, "bash")) {
             if (perm_bash_inside(p->root, json_get_str(input, "command", ""), why, sizeof why))
                 return 1;
+        } else if (!strcmp(tool, "remember")) {
+            return 1; /* writes only TINYCODE.md of the working directory */
         } else if (path) {
             if (perm_path_inside(p->root, path)) return 1;
             snprintf(why, sizeof why, "%s is outside the workspace", path);

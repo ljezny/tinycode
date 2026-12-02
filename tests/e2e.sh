@@ -733,6 +733,24 @@ check "srvsearch: resumed without a user message" hasnt "$T/log/req_2.json" 'sto
 check "srvsearch: answer shown" has "$T/out" 'latest release is 9.9'
 check "srvsearch: two requests" [ ! -f "$T/log/req_3.json" ]
 
+# 21g3. remember: a note goes to TINYCODE.md and is part of the system prompt from then on
+setup remember
+resp_tool "$S/resp_1" r1 remember '{"note":"xyz(a, b) must be called after init_xyz()"}'
+resp_text "$S/resp_2" "noted"
+start_mock "mode = auto"
+run_tc -p "zapamatuj si jak se pracuje s funkci xyz"
+stop_mock
+check "remember: tool offered" has "$T/log/req_1.json" '"name":"remember"'
+check "remember: note written" has "$T/work/TINYCODE.md" '^- xyz(a, b) must be called after init_xyz()'
+check "remember: notes section" has "$T/work/TINYCODE.md" '^## Notes'
+check "remember: in the next request already" has "$T/log/req_2.json" 'project_instructions path=.*xyz(a, b) must be called'
+resp_text "$S/resp_1" "hello"
+rm -f "$T/log/"*
+start_mock
+run_tc -p "ahoj"
+stop_mock
+check "remember: loaded in a new session" has "$T/log/req_1.json" 'xyz(a, b) must be called after init_xyz()'
+
 # 21h. a response with neither text nor a tool call (thinking only) -> nudged to continue
 setup silent
 resp_text "$S/resp_1" ""

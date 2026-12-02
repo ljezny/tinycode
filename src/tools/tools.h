@@ -61,6 +61,9 @@ int tool_bash(const json_value *in, buf_t *out);
 int tool_read_file(const json_value *in, buf_t *out);
 int tool_write_file(const json_value *in, buf_t *out);
 int tool_edit_file(const json_value *in, buf_t *out);
+/* remember: add a note to the "## Notes" section of ./TINYCODE.md (the project memory) */
+int tool_remember(const json_value *in, buf_t *out);
+#define TC_MEMORY_FILE "TINYCODE.md"
 int tool_list_dir(const json_value *in, buf_t *out);
 int tool_grep(const json_value *in, buf_t *out);
 int tool_glob(const json_value *in, buf_t *out);
