@@ -986,6 +986,32 @@ static void test_tools(void)
         json_free(in);
     }
 
+    /* Stack Exchange: question URLs are recognized (they are read through the API), and
+       the API's gzip answers are unpacked */
+    {
+        char site[128], qid[24];
+        buf_t g;
+        CHECK(web_se_question("https://apple.stackexchange.com/questions/56561/how-do-i", site, sizeof site, qid, sizeof qid));
+        CHECK_STR(site, "apple.stackexchange.com");
+        CHECK_STR(qid, "56561");
+        CHECK(web_se_question("https://www.StackOverflow.com/q/123", site, sizeof site, qid, sizeof qid));
+        CHECK_STR(site, "stackoverflow.com");
+        CHECK_STR(qid, "123");
+        CHECK(web_se_question("https://meta.stackoverflow.com/questions/9/x", site, sizeof site, qid, sizeof qid));
+        CHECK(!web_se_question("https://stackoverflow.com/users/5/joe", site, sizeof site, qid, sizeof qid));
+        CHECK(!web_se_question("https://example.com/questions/5/x", site, sizeof site, qid, sizeof qid));
+        CHECK(!web_se_question("https://notstackoverflow.com/questions/5", site, sizeof site, qid, sizeof qid));
+        buf_init(&g);
+        CHECK(web_gunzip("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xab\x56\xca\x2c\x49\xcd\x2d\x56\xb2\x8a\x8e\xad\x05\x00\x1d\x1f\x43\xea\x0c\x00\x00\x00", 32, &g) == 0);
+        CHECK(g.len == 12 && !memcmp(g.p, "{\"items\":[]}", 12));
+        buf_reset(&g);
+        CHECK(web_gunzip("\x1f\x8b\x08\x08\x00\x00\x00\x00\x00\xff\x61\x2e\x6a\x73\x6f\x6e\x00\xcb\x48\xcd\xc9\xc9\x57\x48\xaf\xca\x2c\x00\x00\x19\x6a\xd2\xdf\x0a\x00\x00\x00", 37, &g) == 0); /* with a file name in the header */
+        CHECK(g.len == 10 && !memcmp(g.p, "hello gzip", 10));
+        buf_reset(&g);
+        CHECK(web_gunzip("plain text, not gzip", 20, &g) == 0 && g.len == 20);
+        buf_free(&g);
+    }
+
     /* remember: the project memory is the "## Notes" section of TINYCODE.md */
     {
         char *d;

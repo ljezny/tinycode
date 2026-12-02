@@ -3,6 +3,7 @@
 #include "../compat.h"
 #include "../http.h"
 #include "../pdf.h"
+#include "../inflate.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -525,6 +526,159 @@ void html_to_text(const char *h, size_t len, buf_t *out)
     }
 }
 
+/* ---------------- Stack Exchange questions through the public API ----------------
+   The sites answer everything that is not a browser with a Cloudflare challenge (HTTP 403,
+   "Just a moment..."). Their API is made for programs and serves the same content. */
+
+static const char *se_base(void)
+{
+    const char *e = getenv("TINYCODE_STACKEXCHANGE_API");
+    return e && *e ? e : "https://api.stackexchange.com";
+}
+
+int web_gunzip(const char *in, size_t len, buf_t *out)
+{
+    const unsigned char *p = (const unsigned char *)in;
+    size_t i = 10;
+    int flg;
+    if (len < 18 || p[0] != 0x1f || p[1] != 0x8b) {
+        buf_append(out, in, len);
+        return 0;
+    }
+    flg = p[3];
+    if (flg & 4) { /* FEXTRA */
+        if (i + 2 > len) return -1;
+        i += 2 + (size_t)(p[i] | (p[i + 1] << 8));
+    }
+    if (flg & 8) { /* FNAME */
+        while (i < len && p[i]) i++;
+        i++;
+    }
+    if (flg & 16) { /* FCOMMENT */
+        while (i < len && p[i]) i++;
+        i++;
+    }
+    if (flg & 2) i += 2; /* FHCRC */
+    if (i >= len) return -1;
+    return inflate_raw(p + i, len - i, FETCH_MAX, out) == INFLATE_ERROR ? -1 : 0;
+}
+
+int web_se_question(const char *url, char *site, size_t sitelen, char *id, size_t idlen)
+{
+    static const char *const sites[] = {"stackoverflow.com", "superuser.com", "serverfault.com",
+                                        "askubuntu.com", "mathoverflow.net", "stackapps.com",
+                                        NULL};
+    const char *h = strstr(url, "://"), *e, *p;
+    char host[128];
+    size_t n, hl;
+    int i, known = 0;
+    if (!h) return 0;
+    h += 3;
+    if (tc_strcasecmp_prefix(h, "www.")) h += 4;
+    e = h + strcspn(h, "/:?#");
+    n = (size_t)(e - h);
+    if (n == 0 || n >= sizeof host || n >= sitelen) return 0;
+    for (hl = 0; hl < n; hl++) host[hl] = (char)(h[hl] >= 'A' && h[hl] <= 'Z' ? h[hl] + 32 : h[hl]);
+    host[n] = 0;
+    if (n > 18 && !strcmp(host + n - 18, ".stackexchange.com")) known = 1;
+    for (i = 0; sites[i] && !known; i++) {
+        size_t sl = strlen(sites[i]);
+        if (!strcmp(host, sites[i]) ||
+            (n > sl && host[n - sl - 1] == '.' && !strcmp(host + n - sl, sites[i])))
+            known = 1; /* also meta.stackoverflow.com and the like */
+    }
+    if (!known || *e != '/') return 0;
+    if (!strncmp(e, "/questions/", 11)) p = e + 11;
+    else if (!strncmp(e, "/q/", 3)) p = e + 3;
+    else return 0;
+    for (n = 0; p[n] >= '0' && p[n] <= '9'; n++) ;
+    if (n == 0 || n >= idlen) return 0;
+    memcpy(id, p, n);
+    id[n] = 0;
+    tc_strlcpy(site, host, sitelen);
+    return 1;
+}
+
+static json_value *se_get(const char *path, char *err, size_t errlen)
+{
+    const char *hdrs[] = {"Accept: application/json", NULL};
+    char url[512], final[2048];
+    http_response resp;
+    json_value *j = NULL;
+    buf_t body;
+    snprintf(url, sizeof url, "%s%s", se_base(), path);
+    http_response_init(&resp);
+    if (http_get_follow(url, hdrs, &resp, FETCH_MAX, final, sizeof final, WEB_TIMEOUT, err,
+                        errlen) != 0) {
+        http_response_free(&resp);
+        return NULL;
+    }
+    buf_init(&body);
+    if (resp.status != 200)
+        snprintf(err, errlen, "the Stack Exchange API returned HTTP %d", resp.status);
+    else if (web_gunzip(buf_str(&resp.body), resp.body.len, &body) != 0)
+        snprintf(err, errlen, "the Stack Exchange API sent data that cannot be unpacked");
+    else
+        j = json_parse(buf_str(&body), body.len, err, errlen);
+    buf_free(&body);
+    http_response_free(&resp);
+    return j;
+}
+
+static void se_html(const char *html, buf_t *out)
+{
+    buf_t t;
+    size_t n;
+    buf_init(&t);
+    html_to_text(html, strlen(html), &t);
+    n = t.len;
+    while (n && (t.p[n - 1] == '\n' || t.p[n - 1] == ' ')) n--;
+    buf_append(out, buf_str(&t), n);
+    buf_free(&t);
+}
+
+/* Question and its answers (best first) as text. 0 = ok. */
+static int se_fetch(const char *site, const char *id, buf_t *out, char *err, size_t errlen)
+{
+    char path[300];
+    json_value *q, *a;
+    const json_value *item, *x;
+    int n = 0;
+    snprintf(path, sizeof path, "/2.3/questions/%s?site=%s&filter=withbody", id, site);
+    q = se_get(path, err, errlen);
+    item = q ? json_get(q, "items") : NULL;
+    item = item && item->type == JSON_ARRAY ? item->u.kids.head : NULL;
+    if (!item) {
+        if (q) snprintf(err, errlen, "question %s was not found on %s", id, site);
+        json_free(q);
+        return -1;
+    }
+    se_html(json_get_str(item, "title", "?"), out);
+    buf_printf(out, "\nScore: %d | Answers: %d | Tags:", (int)json_get_num(item, "score", 0),
+               (int)json_get_num(item, "answer_count", 0));
+    x = json_get(item, "tags");
+    for (x = x && x->type == JSON_ARRAY ? x->u.kids.head : NULL; x; x = x->next)
+        buf_printf(out, " %s", json_str(x, ""));
+    buf_puts(out, "\n\n");
+    se_html(json_get_str(item, "body", ""), out);
+    buf_puts(out, "\n");
+    json_free(q);
+    snprintf(path, sizeof path, "/2.3/questions/%s/answers?site=%s&filter=withbody&sort=votes"
+                                "&order=desc&pagesize=10", id, site);
+    a = se_get(path, err, errlen);
+    x = a ? json_get(a, "items") : NULL;
+    for (x = x && x->type == JSON_ARRAY ? x->u.kids.head : NULL; x; x = x->next) {
+        buf_printf(out, "\n--- Answer %d (score %d%s) ---\n", ++n,
+                   (int)json_get_num(x, "score", 0),
+                   json_get_bool(x, "is_accepted", 0) ? ", accepted" : "");
+        se_html(json_get_str(x, "body", ""), out);
+        buf_puts(out, "\n");
+    }
+    if (!a) buf_printf(out, "\n(the answers could not be loaded: %s)\n", err);
+    json_free(a);
+    return 0;
+}
+
 int tool_web_fetch(const json_value *in, buf_t *out)
 {
     const char *url = json_get_str(in, "url", NULL);
@@ -550,6 +704,20 @@ int tool_web_fetch(const json_value *in, buf_t *out)
     if (maxc > 100000) maxc = 100000;
     if (start < 0) start = 0;
     http_response_init(&resp);
+    {
+        char site[128], qid[24];
+        if (web_se_question(url, site, sizeof site, qid, sizeof qid)) {
+            buf_init(&text);
+            if (se_fetch(site, qid, &text, err, sizeof err) == 0) {
+                clean = utf8_sanitize(buf_str(&text), text.len, &clen);
+                buf_free(&text);
+                buf_printf(out, "URL: %s\nSource: Stack Exchange API (question and its best "
+                                "answers)\nLength: %lu characters\n\n", url, (unsigned long)clen);
+                goto emit;
+            }
+            buf_free(&text); /* the API failed: try the page itself */
+        }
+    }
     rc = http_get_follow(url, hdrs, &resp, FETCH_MAX, final, sizeof final, WEB_TIMEOUT, err,
                          sizeof err);
     if (rc != 0) {
@@ -559,6 +727,10 @@ int tool_web_fetch(const json_value *in, buf_t *out)
     }
     if (resp.status < 200 || resp.status >= 300) {
         buf_printf(out, "Error: %s returned HTTP %d", final, resp.status);
+        if (resp.status == 403 && strstr(buf_str(&resp.body), "challenges.cloudflare.com"))
+            buf_puts(out, " - the site lets only browsers in (Cloudflare challenge). Do not "
+                          "retry this URL; look for the same content elsewhere (web_search, "
+                          "an official API or documentation).");
         http_response_free(&resp);
         return -1;
     }

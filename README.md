@@ -244,6 +244,10 @@ GitHub code search), hledat repozitáře (`github_search_repos`), číst soubory
 (`github_read`) a stahovat stránky jako text (`web_fetch`, s přesměrováním a stránkováním).
 `web_search` hledá na webu přes DuckDuckGo bez klíče. Posílá POST formulář, při captche
 zkusí verzi lite, mezi dotazy drží pauzu 1,5 s a vrací název, URL a úryvek.
+Otázky ze sítě Stack Exchange (Stack Overflow, Super User, Ask Ubuntu, `*.stackexchange.com`)
+čte `web_fetch` přes veřejné Stack Exchange API: samotné stránky pouštějí jen prohlížeč
+(výzva Cloudflare, HTTP 403). Vrátí otázku a nejlépe hodnocené odpovědi jako text. U jiných
+webů s touto ochranou `web_fetch` modelu řekne, že adresu nemá zkoušet znovu.
 S profilem na `api.anthropic.com` hledá místo toho **Anthropic web search** (serverový
 nástroj: hledání provede přímo API a výsledky i s citacemi přijdou v odpovědi; platí se
 za dotazy podle ceníku Anthropic). Řídí to `<profil>.web_search = auto | local | anthropic`

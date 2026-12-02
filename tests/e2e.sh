@@ -751,6 +751,26 @@ run_tc -p "ahoj"
 stop_mock
 check "remember: loaded in a new session" has "$T/log/req_1.json" 'xyz(a, b) must be called after init_xyz()'
 
+# 21g4. web_fetch of a Stack Exchange question goes through the public API (the site itself
+# answers non-browsers with a Cloudflare challenge, HTTP 403)
+setup sefetch
+printf '200\nContent-Type: application/json\n\n{"items":[{"tags":["macos","screen-capture"],"score":40,"answer_count":2,"title":"How do I find the windowid &amp; pass it?","body":"<p>I want <code>screencapture -l</code>.</p>"}]}' > "$S/resp_1"
+printf '200\nContent-Type: application/json\n\n{"items":[{"is_accepted":true,"score":31,"body":"<p>Use <code>GetWindowID</code>.</p>"},{"is_accepted":false,"score":4,"body":"<p>Or osascript.</p>"}]}' > "$S/resp_2"
+printf '403\nContent-Type: text/html\n\n<html><title>Just a moment...</title><script src="https://challenges.cloudflare.com/x"></script></html>' > "$S/resp_3"
+start_mock
+B="http://127.0.0.1:$PORT"
+(cd "$T/work" && TINYCODE_STACKEXCHANGE_API=$B "$TC" --run-tool web_fetch '{"url":"https://apple.stackexchange.com/questions/56561/how-do-i-find-the-windowid"}' > "$T/o1" 2>&1)
+(cd "$T/work" && "$TC" --run-tool web_fetch "{\"url\":\"$B/blocked\"}" > "$T/o2" 2>&1)
+stop_mock
+check "sefetch: question asked from the API" has "$T/log/req_1.head" '/2.3/questions/56561?site=apple.stackexchange.com&filter=withbody'
+check "sefetch: answers asked from the API" has "$T/log/req_2.head" '/2.3/questions/56561/answers?site=apple.stackexchange.com'
+check "sefetch: title" has "$T/o1" 'How do I find the windowid & pass it?'
+check "sefetch: tags and score" has "$T/o1" 'Score: 40 | Answers: 2 | Tags: macos screen-capture'
+check "sefetch: question text" has "$T/o1" 'I want screencapture -l'
+check "sefetch: accepted answer" has "$T/o1" 'Answer 1 (score 31, accepted)'
+check "sefetch: second answer" has "$T/o1" 'Or osascript'
+check "sefetch: challenge explained" has "$T/o2" 'Cloudflare challenge'
+
 # 21h. a response with neither text nor a tool call (thinking only) -> nudged to continue
 setup silent
 resp_text "$S/resp_1" ""

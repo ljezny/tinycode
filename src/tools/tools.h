@@ -61,6 +61,11 @@ int tool_bash(const json_value *in, buf_t *out);
 int tool_read_file(const json_value *in, buf_t *out);
 int tool_write_file(const json_value *in, buf_t *out);
 int tool_edit_file(const json_value *in, buf_t *out);
+/* Decode a gzip member (RFC 1952) into out; data that is not gzip is copied as it is.
+   0 = ok, -1 = corrupt. */
+int web_gunzip(const char *in, size_t len, buf_t *out);
+/* Is url a question page of a Stack Exchange site? Fills the API site name and the id. */
+int web_se_question(const char *url, char *site, size_t sitelen, char *id, size_t idlen);
 /* remember: add a note to the "## Notes" section of ./TINYCODE.md (the project memory) */
 int tool_remember(const json_value *in, buf_t *out);
 #define TC_MEMORY_FILE "TINYCODE.md"
