@@ -217,6 +217,14 @@ static const char *TYPE_SCHEMA =
     "instructions, e.g. feature, bugfix, research, refactor, task\"},"
     "\"reason\":{\"type\":\"string\",\"description\":\"Why this type fits\"}"
     "},\"required\":[\"type\"]}";
+static const char *DONE_DESC =
+    "Finish the current plan step: call it as soon as the step's work is done, instead of "
+    "running anything again. tinycode then checks the step and gives you the next one.";
+static const char *DONE_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{"
+    "\"report\":{\"type\":\"string\",\"description\":\"What you did, what you found, the "
+    "evidence (commands and their results). Later steps see only this.\"}"
+    "},\"required\":[\"report\"]}";
 static const char *ASK_DESC =
     "Ask the user one question and wait for the answer. Only for what you cannot find out "
     "or decide yourself while carrying out the plan: a decision between real alternatives, "
@@ -317,7 +325,10 @@ json_value *tools_json_for(int flags, const char *groups)
         json_push(arr, mk_tool("choose_plan_type", TYPE_DESC, TYPE_SCHEMA));
         json_push(arr, mk_tool(PLAN_TOOL_NAME, PLAN_DESC, PLAN_SCHEMA));
     }
-    if (flags & TOOLS_TASKS) json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));
+    if (flags & TOOLS_TASKS) {
+        json_push(arr, mk_tool("step_done", DONE_DESC, DONE_SCHEMA));
+        json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));
+    }
     if (flags & TOOLS_GOAL) json_push(arr, mk_tool(GOAL_TOOL_NAME, GOAL_DESC, GOAL_SCHEMA));
     return arr;
 }

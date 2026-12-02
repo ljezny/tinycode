@@ -407,13 +407,34 @@ check "plannudge: step 2 done" has "$T/work/plans/p.json" '"note":"g is there"'
 check "plannudge: finished" has "$T/err" 'plan complete'
 check "plannudge: no extra requests" [ ! -f "$T/log/req_8.json" ]
 
+# 21a. step_done closes a step; a model that keeps repeating a call is asked whether it is finished
+setup stepdone
+mkdir -p "$T/work/plans"
+printf '{"title":"D","steps":[{"id":1,"title":"First","done_when":"f exists","status":"pending"},{"id":2,"title":"Second","done_when":"built","status":"pending"}]}' > "$T/work/plans/d.json"
+resp_tool "$S/resp_1" d1 step_done '{"report":"f was created"}'
+yes 2
+resp_tool "$S/resp_3" b1 bash '{"command":"echo build"}' "The build passed, step 2 is finished."
+resp_tool "$S/resp_4" b2 bash '{"command":"echo build"}' "The build passed, step 2 is finished."
+resp_tool "$S/resp_5" b3 bash '{"command":"echo build"}'
+yes 6
+start_mock "mode = auto"
+run_tc -p "/plan resume d"
+stop_mock
+check "stepdone: tool offered" has "$T/log/req_1.json" '"name":"step_done","description"'
+check "stepdone: report saved" has "$T/work/plans/d.json" '"note":"f was created"'
+check "stepdone: repetition noticed" has "$T/err" 'bash called 3 times with the same input'
+check "stepdone: verdict asked after repetition" has "$T/log/req_6.json" 'Is step 2 really finished'
+check "stepdone: last words become the report" has "$T/work/plans/d.json" '"note":"The build passed, step 2 is finished."'
+check "stepdone: plan completes" has "$T/err" 'plan complete'
+check "stepdone: no extra requests" [ ! -f "$T/log/req_7.json" ]
+
 # 21b. a step has a budget of tool calls; when it is used up the user decides
 setup planbudget
 mkdir -p "$T/work/plans"
 printf '{"title":"R","steps":[{"id":1,"title":"Only","done_when":"echo works","status":"in_progress"}]}' > "$T/work/plans/r.json"
 resp_tool "$S/resp_1" b1 bash '{"command":"echo 1"}'
-resp_tool "$S/resp_2" b2 bash '{"command":"echo 1"}'
-resp_tool "$S/resp_3" b3 bash '{"command":"echo 1"}'
+resp_tool "$S/resp_2" b2 bash '{"command":"echo 2"}'
+resp_tool "$S/resp_3" b3 bash '{"command":"echo 3"}'
 start_mock "mode = auto
 step_budget = 2"
 run_tc -p "/plan resume r"

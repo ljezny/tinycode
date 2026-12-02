@@ -35,6 +35,7 @@ void agent_free(agent_t *a)
     json_free(a->pending);
     tplan_free(a->tp);
     free(a->plan_task);
+    free(a->step_report);
     free(a->goal);
     free(a->goal_summary);
     memset(a, 0, sizeof *a);
@@ -861,6 +862,17 @@ static json_value *run_tool(agent_t *a, const json_value *use)
         }
     }
     if (!strcmp(name, "ask_user")) return run_ask_user(a, id, input);
+    if (!strcmp(name, "step_done")) {
+        if (!a->in_step) {
+            ui_tool_result("no step is running", 1);
+            return tool_result(id, "No plan step is running.", 1);
+        }
+        free(a->step_report);
+        a->step_report = xstrdup(json_get_str(input, "report", ""));
+        a->step_reported = 1;
+        ui_tool_result("reported - tinycode checks the step", 0);
+        return tool_result(id, "Reported. tinycode checks the step now.", 0);
+    }
     a->step_calls++;
 
     t = tool_find(name);
@@ -1161,15 +1173,20 @@ static int run_loop(agent_t *a)
                 h = (h ^ 1) * 1099511628211ULL;
                 for (c = in ? in : ""; *c; c++) h = (h ^ (unsigned char)*c) * 1099511628211ULL;
                 free(in);
-                if (a->in_step) {
-                    same = 0; /* a plan step is limited by its budget instead */
-                } else if (h == last_sig) {
+                if (h == last_sig) {
                     same++;
                 } else {
                     same = 0;
                     last_sig = h;
                 }
-                if (same >= 2) { /* third identical call in a row */
+                if (same >= 2 && a->in_step) {
+                    /* a plan step: the model has nothing new to do - stop the work and
+                       let the executor ask whether the step is finished */
+                    ui_info("[%s called 3 times with the same input - checking whether the "
+                            "step is finished]", tname);
+                    a->step_reported = 1;
+                    same = 0;
+                } else if (same >= 2) { /* third identical call in a row */
                     json_value *tb = json_object();
                     char m[300];
                     snprintf(m, sizeof m, "<reminder>You called %s with identical input %d "
@@ -1240,6 +1257,7 @@ static int run_loop(agent_t *a)
         }
         if (a->approved_reset) return 0; /* plan approved: the executor takes over */
         if (a->step_pause) return RL_PAUSE;
+        if (a->in_step && a->step_reported) return 0; /* step_done, or nothing new to do */
         if (a->in_step && a->cfg->step_budget > 0 && a->step_calls >= a->cfg->step_budget)
             return RL_BUDGET;
         if (over_threshold(a)) {
@@ -1483,11 +1501,27 @@ enum { EX_OK = 0, EX_PAUSE = 1 }; /* besides LLM_EINTR and -1 */
 /* Text of the model's last message, on one line, at most max bytes. */
 static void last_report(agent_t *a, buf_t *out, size_t max)
 {
-    const json_value *m = json_last(a->messages), *b;
+    const json_value *m = NULL, *x, *b;
     const char *p;
     int sp = 1;
-    if (!m || strcmp(json_get_str(m, "role", ""), "assistant") != 0) return;
-    for (b = json_get(m, "content")->u.kids.head; b; b = b->next) {
+    if (a->step_report && *a->step_report) { /* given with step_done */
+        for (p = a->step_report; *p && out->len < max; p++) {
+            int ws = *p == '\n' || *p == '\r' || *p == '\t' || *p == ' ';
+            if (ws && sp) continue;
+            buf_putc(out, ws ? ' ' : *p);
+            sp = ws;
+        }
+    }
+    /* otherwise the model's last message that says something */
+    for (x = a->messages->u.kids.head; x && !out->len; x = x->next) {
+        if (strcmp(json_get_str(x, "role", ""), "assistant") != 0 || !json_get(x, "content"))
+            continue;
+        for (b = json_get(x, "content")->u.kids.head; b; b = b->next)
+            if (!strcmp(json_get_str(b, "type", ""), "text") &&
+                strlen(json_get_str(b, "text", "")) > 3)
+                m = x;
+    }
+    for (b = m ? json_get(m, "content")->u.kids.head : NULL; b; b = b->next) {
         if (strcmp(json_get_str(b, "type", ""), "text") != 0) continue;
         for (p = json_get_str(b, "text", ""); *p && out->len < max; p++) {
             int ws = *p == '\n' || *p == '\r' || *p == '\t' || *p == ' ';
@@ -1634,7 +1668,7 @@ static void step_begin(agent_t *a, const step_t *s, int clear, const char *what,
                a->tp->title ? a->tp->title : "", s->id, a->tp->task ? a->tp->task : "", what);
     if (extra && *extra) buf_printf(&m, "\n%s\n", extra);
     buf_puts(&m, "\nThe details, the reports of the earlier steps and the journal are in the "
-                 "plan status below. When you are finished, stop and write your report.");
+                 "plan status below. When you are finished, call step_done with your report.");
     if (user && *user) {
         buf_printf(&m, "\n\nThe user says: %s", user);
         append_user_message(a, m.p);
@@ -1679,6 +1713,9 @@ static int step_work(agent_t *a, const step_t *s, int *choice)
         int rc, c;
         a->in_step = 1;
         a->step_pause = 0;
+        a->step_reported = 0;
+        free(a->step_report);
+        a->step_report = NULL;
         rc = run_loop(a);
         a->in_step = 0;
         if (rc == 0) return EX_OK;

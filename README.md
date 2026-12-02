@@ -343,14 +343,16 @@ pobídne, ať buď jedná, nebo odpoví.
   odmítne a modelu řekne, co opravit. Fáze s `?` (např. `docs?`) je volitelná.
 - *Schválený plán je pevný a řídí ho tinycode:* plánovací a prováděcí režim mají každý
   vlastní sadu nástrojů. Při plánování jen čtecí nástroje (soubory, web, GitHub)
-  a `choose_plan_type` / `create_plan`; při provádění všechny pracovní nástroje a jediný
-  plánový nástroj `ask_user`. Model nemá čím plán měnit ani čím kroky odškrtávat – plán mění
+  a `choose_plan_type` / `create_plan`; při provádění všechny pracovní nástroje a dva
+  plánové nástroje: `step_done` (krok je hotový) a `ask_user` (otázka na uživatele). Model nemá čím plán měnit ani čím kroky odškrtávat – plán mění
   jen uživatel (`/todo`). Sady se přepínají jen při vstupu do `/plan` a při schválení, kdy se
   mění i system prompt, takže to nestojí žádný prefill navíc.
 - *Krok = samostatná konverzace:* po schválení tinycode zahodí plánovací konverzaci a dává
   modelu kroky po jednom, každý s čistým kontextem: zadání, stav plánu, zprávy předchozích
   kroků a aktuální krok (`step_context = keep` nechává konverzaci běžet dál). Krok končí
-  tím, že model přestane volat nástroje a napíše zprávu, co udělal a zjistil. Zprávu
+  tím, že model zavolá `step_done` se zprávou, co udělal a zjistil (nebo prostě přestane
+  volat nástroje a zprávu napíše). Když model potřetí za sebou zavolá totéž, tinycode práci
+  přeruší a sám se zeptá, jestli je krok hotový. Zprávu
   tinycode uloží jako poznámku kroku – další kroky vidí jen ji a deník.
 - *Uzavření kroku rozhoduje tinycode,* v tomto pořadí:
   1. kontrolní příkaz kroku (`check` u kroku, nebo `commands` podle fáze) spustí sám;

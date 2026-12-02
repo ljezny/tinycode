@@ -26,6 +26,8 @@ typedef struct {
     int in_step;              /* the plan executor is running a step */
     int step_calls;           /* tool calls made in the current step (budget) */
     int step_pause;           /* stop the step and hand over to the user */
+    int step_reported;        /* the model called step_done (or keeps repeating a call) */
+    char *step_report;        /* report given with step_done */
     char pause_why[300];
     int plan_done_shown;
     int ever_flags;           /* special tools used so far (kept for history) */
