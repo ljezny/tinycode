@@ -493,6 +493,31 @@ check "autoretry: user checks listed" has "$T/out" '? check yourself (step 2): D
 check "autoretry: no prompt" hasnt "$T/out" 'ontinue working'
 
 # 21b. a step has a budget of tool calls; when it is used up the user decides
+setup autohold
+# a step a command decides about is never given up: as long as the result of the command
+# moves the model goes on, when it stands still it is told that it goes in circles
+mkdir -p "$T/work/plans"
+printf '{"title":"H","steps":[{"id":1,"title":"Build","done_when":"ok.txt exists","check":"cat ok.txt","status":"pending"}]}' > "$T/work/plans/h.json"
+for i in 1 2 3 4 5 6 7 8; do resp_tool "$S/resp_$i" b$i bash "{\"command\":\"echo $i\"}"; done
+resp_tool "$S/resp_9" b9 bash '{"command":"echo fine > ok.txt"}'
+resp_tool "$S/resp_10" d1 step_done '{"report":"ok.txt written"}'
+start_mock "mode = auto
+plan_ask = 0
+step_budget = 2"
+run_tc_stdin '/plan resume h\n/exit\n'
+stop_mock
+check "autohold: result moved - the model goes on" has "$T/out" 'step 1: the result of the check changed - the model goes on'
+check "autohold: same conversation, told the result" has "$T/log/req_3.json" 'Step 1 is not reported yet. tinycode ran `cat ok.txt` now'
+check "autohold: conversation kept" has "$T/log/req_3.json" '"type":"tool_use"'
+check "autohold: circles announced" has "$T/out" 'step 1: the model is going in circles - stopped, attempt 2 starts'
+check "autohold: told it goes in circles" has "$T/log/req_5.json" 'you were going in circles'
+check "autohold: told to try another way" has "$T/log/req_5.json" 'Try another way'
+check "autohold: restart is clean" hasnt "$T/log/req_5.json" '"type":"tool_use"'
+check "autohold: fourth attempt, not given up" has "$T/out" 'attempt 4 starts'
+check "autohold: never given up" hasnt "$T/out" 'given up'
+check "autohold: step closed by the command" has "$T/work/plans/h.json" '"status":"done"'
+check "autohold: plan completes" has "$T/out" 'plan complete'
+
 setup planbudget
 mkdir -p "$T/work/plans"
 printf '{"title":"R","steps":[{"id":1,"title":"Only","done_when":"echo works","status":"in_progress"}]}' > "$T/work/plans/r.json"

@@ -175,7 +175,8 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   (zprávy z předchozích kroků, deník, aktuální krok). `keep` konverzaci nechává
   a další krok do ní jen připíše; `auto` a `fresh` se chovají stejně.
 - **`step_budget = 25`:** kolik volání nástrojů smí krok plánu použít, než se tinycode
-  zeptá uživatele (`0` = bez limitu).
+  zeptá uživatele (`0` = bez limitu). U kroků s příkazem je to počet volání, která
+  nepohnula výsledkem příkazu.
 - **`bash` na pozadí:** program, který běží trvale (server, GUI aplikace, watcher), spustí
   model s `"background": true`. Volání se hned vrátí s PID a souborem s výstupem
   (`.tinycode/out/bg-*.log`); program běží dál i po skončení tinycode, zastaví se `kill <pid>`.
@@ -413,6 +414,12 @@ pobídne, ať buď jedná, nebo odpoví.
     ho tinycode ani na třetí zprávu neumí uzavřít, **spustí krok znovu** s čistým kontextem
     a pokynem „předchozí pokus nikam nevedl, co dělal, je v deníku – zvol jiný postup“.
     Po třech pokusech krok označí jako nedokončený a plán pokračuje dalším krokem.
+  - **Krok, o kterém rozhoduje příkaz (build, test, selftest), se nevzdává nikdy.** Plán
+    jde dál, až když příkaz projde. Po vyčerpání `step_budget` pustí tinycode příkaz sám:
+    když se jeho výsledek změnil, model pokračuje ve stejné konverzaci a dostane čerstvý
+    výpis. Když se nezměnil vůbec, tinycode model zastaví, řekne mu, že se točí v kruhu,
+    a krok spustí znovu s čistým kontextem a pokynem zkusit to jinak – a tak pořád dokola.
+    Takový běh ukončíš jen sám (Ctrl+C).
   - Co je mimo pracovní složku (workspace), se odmítne bez dotazu; uvnitř složky má model
     volnou ruku.
   - `user_check` a požadavky `manual` se nekladou, jen se zapíšou.

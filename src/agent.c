@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <ctype.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -1860,12 +1861,14 @@ static void close_step(agent_t *a, step_t *s, int status, const char *note)
 
 /* Autonomous run: the attempt at the step went nowhere (budget used up, or it cannot be
    closed). Start it over in a clean conversation with the order to take a different
-   approach. After STEP_TRIES attempts the step is given up and the plan goes on.
+   approach. After STEP_TRIES attempts the step is given up and the plan goes on - unless
+   a command decides about the step (forever): what comes after it stands on its result,
+   so the model stays on it until the command passes.
    1 = started over, 0 = given up (the step is closed as skipped). */
-static int step_retry(agent_t *a, step_t *s, int *tries, const char *why)
+static int step_retry(agent_t *a, step_t *s, int *tries, const char *why, int forever)
 {
     buf_t what, extra;
-    if (++*tries >= STEP_TRIES) {
+    if (++*tries >= STEP_TRIES && !forever) {
         char note[400];
         snprintf(note, sizeof note, "NOT FINISHED - given up after %d attempts: %.300s",
                  STEP_TRIES, why);
@@ -1873,14 +1876,27 @@ static int step_retry(agent_t *a, step_t *s, int *tries, const char *why)
         ui_info("[step %d given up after %d attempts - the plan goes on]", s->id, STEP_TRIES);
         return 0;
     }
-    ui_info("[step %d: attempt %d of %d - starting over with a different approach]", s->id,
-            *tries + 1, STEP_TRIES);
+    if (forever)
+        ui_info("[step %d: the model is going in circles - stopped, attempt %d starts with "
+                "the order to try another way]", s->id, *tries + 1);
+    else
+        ui_info("[step %d: attempt %d of %d - starting over with a different approach]", s->id,
+                *tries + 1, STEP_TRIES);
     buf_init(&what);
     buf_init(&extra);
     buf_printf(&what, "Do step %d now: %s.", s->id, s->title);
-    buf_printf(&extra, "tinycode stopped your previous attempt at this step: %s.\nWhat that "
-                       "attempt did is in the journal of the step below. Do NOT repeat it - "
-                       "take a different approach.", why);
+    if (forever)
+        buf_printf(&extra, "tinycode stopped your previous attempt at this step: you were "
+                           "going in circles - %s.\nWhat that attempt did is in the journal of "
+                           "the step below: the same calls again and again. Do NOT repeat "
+                           "them. Try another way: read the first problem the check shows "
+                           "word by word, find its real cause, change one thing, run the "
+                           "check, and only then go to the next problem. The step is not "
+                           "skipped: the plan goes on only when the check passes.", why);
+    else
+        buf_printf(&extra, "tinycode stopped your previous attempt at this step: %s.\nWhat that "
+                           "attempt did is in the journal of the step below. Do NOT repeat it - "
+                           "take a different approach.", why);
     step_begin(a, s, 1, what.p, extra.p, NULL);
     buf_free(&what);
     buf_free(&extra);
@@ -2163,12 +2179,38 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
     return EX_OK;
 }
 
+/* What a check printed, reduced to a number: has the result changed since the last time?
+   Digits are left out - times and counters differ in every run. */
+static unsigned long out_sig(const char *t)
+{
+    unsigned long h = 5381;
+    for (; t && *t; t++)
+        if (!isdigit((unsigned char)*t) && !isspace((unsigned char)*t))
+            h = h * 33 ^ (unsigned char)*t;
+    return h ? h : 1;
+}
+
+/* The command that decides about the step, if the plan already knows it. */
+static const char *step_gate(const agent_t *a, const step_t *s)
+{
+    if (s->check && *s->check) return s->check;
+    if (a->tp->selftest[0] && s->stage[0] && strstr(s->stage, "test") &&
+        tplan_selftest_eval(a->tp, "", s->covers, NULL) > 0)
+        return a->tp->selftest;
+    return NULL;
+}
+
 /* Run one step to its end. */
 static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
 {
     const phase_t *ph = tplan_step_phase(a->tp, s);
     int has_check = s->check && *s->check, attempts = 0, tries = 0, rc = EX_OK, looks = 0;
     int ran_check = 0;
+    /* a command decides about the step: it is never given up. As long as the result of
+       the command changes the model goes on in the same conversation; when it stands
+       still, the step starts over. */
+    int hard = has_check || tplan_is_selftest_step(a->tp, s) || step_gate(a, s) != NULL;
+    unsigned long sig = 0, csig = 0;
     char err[1200];
     buf_t what, extra, problem;
     if (s->status != STEP_ACTIVE) {
@@ -2205,6 +2247,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
         buf_printf(&extra, "tinycode ran the step's check `%s` and it FAILED:\n%s\nFix the "
                            "cause; tinycode runs the check again when you report.",
                    s->check, buf_str(&out));
+        sig = out_sig(buf_str(&out));
         buf_free(&out);
     }
     buf_init(&what);
@@ -2218,7 +2261,43 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
         rc = step_work(a, s, &choice);
         if (rc != EX_OK) break;
         if (choice == 'r') {
-            if (step_retry(a, s, &tries, "it used up its tool calls without finishing")) {
+            const char *gate = hard ? step_gate(a, s) : NULL;
+            if (gate) {
+                /* the calls are used up: did they move the result of the command? */
+                buf_t out;
+                int r;
+                buf_init(&out);
+                r = run_check(a, gate, &out);
+                if (r < 0) {
+                    buf_free(&out);
+                    snprintf(a->pause_why, sizeof a->pause_why,
+                             "the check command was not allowed");
+                    rc = EX_PAUSE;
+                    break;
+                }
+                csig = out_sig(buf_str(&out));
+                if (csig != sig) {
+                    sig = csig;
+                    ui_info("[step %d: the result of the check changed - the model goes on]",
+                            s->id);
+                    buf_reset(&what);
+                    buf_printf(&what, "[tinycode] Step %d is not reported yet. tinycode ran "
+                                      "`%s` now:\n%s\n%s", s->id, gate,
+                               out.len ? buf_str(&out) : "(no output)",
+                               r == 0 ? "Finish the step and report with step_done."
+                                      : "Go on from the first problem it shows, then report "
+                                        "with step_done.");
+                    append_user_text(a, what.p);
+                    buf_free(&out);
+                    attempts = 0;
+                    continue;
+                }
+                buf_free(&out);
+            }
+            if (step_retry(a, s, &tries, gate ? "all its tool calls did not change the "
+                                                "result of the check at all"
+                                              : "it used up its tool calls without finishing",
+                           hard)) {
                 attempts = 0;
                 continue;
             }
@@ -2265,6 +2344,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                     rc = EX_PAUSE;
                     break;
                 }
+                csig = out_sig(buf_str(&out));
                 if (tplan_selftest_eval(a->tp, buf_str(&out), NULL, NULL) == 0)
                     buf_printf(&problem, "the self-test `%s` already reports PASS for every "
                                          "requirement, although the feature is not written yet. "
@@ -2289,6 +2369,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                 rc = EX_PAUSE;
                 break;
             }
+            csig = out_sig(buf_str(&out));
             if (r > 0 && has_check)
                 buf_printf(&problem, "the check `%s` failed:\n%s", cmd, buf_str(&out));
             else if (r > 0)
@@ -2317,6 +2398,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                 rc = EX_PAUSE;
                 break;
             }
+            csig = out_sig(buf_str(&out));
             if (tplan_selftest_eval(a->tp, buf_str(&out), s->covers, &bad) > 0)
                 buf_printf(&problem, "the self-test `%s` does not report PASS for: %s. Its "
                                      "output:\n%s\nFix the product until these requirements "
@@ -2395,6 +2477,10 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
             tplan_update(a->tp, s->id, "in_progress", "", err, sizeof err);
             agent_plan_changed(a);
         }
+        if (hard && ran_check && csig != sig) { /* the result moved: not a wasted report */
+            sig = csig;
+            attempts = -1;
+        }
         if (++attempts >= 3) {
             char why[300];
             int c;
@@ -2406,7 +2492,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                 break;
             }
             if (c == 'r') {
-                if (step_retry(a, s, &tries, why)) {
+                if (step_retry(a, s, &tries, why, hard)) {
                     attempts = 0;
                     continue;
                 }
