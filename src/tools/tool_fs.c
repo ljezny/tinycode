@@ -275,11 +275,145 @@ static size_t count_occ(const char *hay, size_t hlen, const char *needle, size_t
     return c;
 }
 
+/* Lines first..last of text with the numbers read_file prints, without a trailer. */
+static void show_lines(const char *data, size_t len, long first, long last, buf_t *out)
+{
+    long lineno = 1;
+    const char *s = data, *end = data + len;
+    while (s < end && lineno <= last) {
+        const char *nl = memchr(s, '\n', (size_t)(end - s));
+        const char *le = nl ? nl : end;
+        if (lineno >= first) {
+            size_t ll = (size_t)(le - s);
+            if (ll && s[ll - 1] == '\r') ll--;
+            buf_printf(out, "%6ld\t", lineno);
+            if (ll > 300) {
+                buf_append(out, s, 300);
+                buf_puts(out, "... [line truncated]");
+            } else {
+                buf_append(out, s, ll);
+            }
+            buf_putc(out, '\n');
+        }
+        lineno++;
+        s = nl ? nl + 1 : end;
+    }
+}
+
+/* One line of text starting at s: its end, and its part without the surrounding blanks. */
+static const char *line_trim(const char *s, const char *end, const char **ts, size_t *tn)
+{
+    const char *nl = memchr(s, '\n', (size_t)(end - s));
+    const char *le = nl ? nl : end, *a = s, *b = le;
+    while (a < b && (*a == ' ' || *a == '\t')) a++;
+    while (b > a && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '\r')) b--;
+    *ts = a;
+    *tn = (size_t)(b - a);
+    return le;
+}
+
+static void indent_words(const char *s, const char *ts, buf_t *out)
+{
+    long sp = 0, tab = 0;
+    for (; s < ts; s++) {
+        if (*s == '\t') tab++;
+        else sp++;
+    }
+    if (!sp && !tab) buf_puts(out, "no indentation");
+    else if (tab && sp) buf_printf(out, "%ld tabs and %ld spaces", tab, sp);
+    else if (tab) buf_printf(out, "%ld tab%s", tab, tab == 1 ? "" : "s");
+    else buf_printf(out, "%ld space%s", sp, sp == 1 ? "" : "s");
+}
+
+/* old_string is not in the file: show the place that looks most like it and the first line
+   that differs, so that the model corrects its text instead of guessing or rewriting the
+   whole file. */
+static void explain_miss(const char *data, size_t len, const char *olds, size_t olen,
+                         buf_t *out)
+{
+    const char *dend = data + len, *oend = olds + olen;
+    const char *o1 = olds, *ot, *s, *best = NULL;
+    size_t on = 0, bestn = 0;
+    long lineno = 1, bestline = 0, olines = 1, k;
+    int exact = 0;
+    const char *q;
+
+    while (o1 < oend) { /* the first line of old_string that is not blank */
+        const char *le = line_trim(o1, oend, &ot, &on);
+        if (on) break;
+        o1 = le < oend ? le + 1 : oend;
+    }
+    if (o1 >= oend || !on) return;
+    for (q = o1; q < oend; q++)
+        if (*q == '\n' && q + 1 < oend) olines++;
+    for (s = data; s < dend; lineno++) {
+        const char *ts;
+        size_t tn, c = 0;
+        const char *le = line_trim(s, dend, &ts, &tn);
+        if (tn == on && !memcmp(ts, ot, on)) {
+            if (!exact) {
+                exact = 1;
+                best = s;
+                bestline = lineno;
+            }
+        } else if (!exact) {
+            while (c < tn && c < on && ts[c] == ot[c]) c++;
+            if (c > bestn && c >= 8 && c * 10 >= on * 6) {
+                bestn = c;
+                best = s;
+                bestline = lineno;
+            }
+        }
+        s = le < dend ? le + 1 : dend;
+    }
+    if (!best) {
+        buf_printf(out, "\nNo line of the file looks like the first line of old_string "
+                        "(\"%.*s\"): the file has probably changed since you read it.",
+                   on > 120 ? 120 : (int)on, ot);
+        return;
+    }
+    buf_printf(out, "\nThe closest place starts at line %ld - this is what the file has "
+                    "there:\n", bestline);
+    show_lines(data, len, bestline, bestline + (olines > 12 ? 12 : olines) - 1, out);
+    s = best; /* the first line that differs */
+    q = o1;
+    for (k = 0; s < dend && q < oend; k++) {
+        const char *ft, *qt;
+        size_t fn, qn;
+        const char *fe = line_trim(s, dend, &ft, &fn), *qe = line_trim(q, oend, &qt, &qn);
+        size_t fl = (size_t)(fe - s), ql = (size_t)(qe - q);
+        if (fl && s[fl - 1] == '\r') fl--;
+        if (ql && q[ql - 1] == '\r') ql--;
+        if (fl != ql || memcmp(s, q, fl)) {
+            buf_printf(out, "First difference, line %ld: ", bestline + k);
+            if (fn == qn && !memcmp(ft, qt, fn) && (size_t)(ft - s) + fn == fl &&
+                (size_t)(qt - q) + qn == ql) {
+                buf_puts(out, "only the indentation - the file has ");
+                indent_words(s, ft, out);
+                buf_puts(out, ", old_string has ");
+                indent_words(q, qt, out);
+                buf_puts(out, ".");
+            } else if (fn == qn && !memcmp(ft, qt, fn)) {
+                buf_puts(out, "only blanks at the end of the line.");
+            } else {
+                buf_printf(out, "old_string has \"%.*s\".", qn > 200 ? 200 : (int)qn, qt);
+            }
+            buf_puts(out, " Copy the lines above exactly.");
+            return;
+        }
+        s = fe < dend ? fe + 1 : dend;
+        q = qe < oend ? qe + 1 : oend;
+    }
+    buf_puts(out, "old_string goes on past what the file has there. Copy the lines above "
+                  "exactly.");
+}
+
 int tool_edit_file(const json_value *in, buf_t *out)
 {
     const char *p, *olds, *news;
     char *path, *data;
-    size_t len, olen, nlen, occ, i;
+    size_t len, olen, nlen, occ, i, at = 0;
+    long l1 = 1, l2, total = 1;
     int all = json_get_bool(in, "replace_all", 0);
     buf_t nb;
 
@@ -307,6 +441,7 @@ int tool_edit_file(const json_value *in, buf_t *out)
     if (occ == 0) {
         buf_printf(out, "Error: old_string not found in %s. Re-read the file and copy the "
                         "text exactly (including indentation).", p);
+        explain_miss(data, len, olds, olen, out);
         free(data);
         free(path);
         return -1;
@@ -323,6 +458,7 @@ int tool_edit_file(const json_value *in, buf_t *out)
     i = 0;
     while (i < len) {
         if (i + olen <= len && memcmp(data + i, olds, olen) == 0) {
+            if (!at) at = nb.len + 1; /* where the first replacement starts, plus one */
             buf_append(&nb, news, nlen);
             i += olen;
             if (!all) {
@@ -343,6 +479,23 @@ int tool_edit_file(const json_value *in, buf_t *out)
     }
     buf_printf(out, "Edited %s (%lu replacement%s)", p, (unsigned long)(all ? occ : 1),
                (all && occ > 1) ? "s" : "");
+    /* the place as it is now, with its new line numbers: the model's older read of the
+       file is out of date from here on */
+    at = at ? at - 1 : 0;
+    for (i = 0; i < nb.len; i++)
+        if (nb.p[i] == '\n') {
+            if (i < at) l1++;
+            if (i + 1 < nb.len) total++;
+        }
+    l2 = l1;
+    for (i = 0; i + 1 < nlen; i++)
+        if (news[i] == '\n') l2++;
+    if (l2 - l1 > 30) l2 = l1 + 30;
+    l1 = l1 > 3 ? l1 - 3 : 1;
+    l2 = l2 + 3 > total ? total : l2 + 3;
+    buf_printf(out, ". The file has %ld lines now; lines %ld-%ld%s:\n", total, l1, l2,
+               all && occ > 1 ? " (the first place)" : "");
+    show_lines(nb.p, nb.len, l1, l2, out);
     buf_free(&nb);
     free(data);
     free(path);

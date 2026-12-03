@@ -793,6 +793,22 @@ static void test_tools(void)
     }
     CHECK(run(tool_edit_file, "{\"path\":\"sub/dir/a.txt\",\"old_string\":\"nope\",\"new_string\":\"x\"}", &out) != 0);
     CHECK(strstr(out.p, "not found") != NULL);
+    CHECK(strstr(out.p, "No line of the file looks like") != NULL);
+    {   /* the result shows the place as it is now; a miss shows the closest place */
+        const char *src = "func a() {\n    let x = 1\n    if x > 0 {\n        print(x)\n    }\n}\n";
+        CHECK(tc_write_file("e.swift", src, strlen(src)) == 0);
+        CHECK(run(tool_edit_file, "{\"path\":\"e.swift\",\"old_string\":\"if x > 0 {\\n    print(x)\",\"new_string\":\"q\"}", &out) != 0);
+        CHECK(strstr(out.p, "closest place starts at line 3") != NULL);
+        CHECK(strstr(out.p, "     4\t        print(x)") != NULL);
+        CHECK(strstr(out.p, "First difference, line 3: only the indentation - the file has 4 spaces, old_string has no indentation") != NULL);
+        CHECK(run(tool_edit_file, "{\"path\":\"e.swift\",\"old_string\":\"    if x > 0 {\\n        println(x)\",\"new_string\":\"q\"}", &out) != 0);
+        CHECK(strstr(out.p, "First difference, line 4: old_string has \"println(x)\"") != NULL);
+        CHECK(run(tool_edit_file, "{\"path\":\"e.swift\",\"old_string\":\"    let x = 1\\n\",\"new_string\":\"    let x = 1\\n    let y = 2\\n\"}", &out) == 0);
+        CHECK(strstr(out.p, "Edited e.swift (1 replacement). The file has 7 lines now; lines 1-6:") != NULL);
+        CHECK(strstr(out.p, "     3\t    let y = 2\n     4\t    if x > 0 {") != NULL);
+        CHECK(strstr(out.p, "     7\t") == NULL);
+        remove("e.swift");
+    }
     CHECK(tc_write_file("dup.txt", "x y x y x", 9) == 0);
     CHECK(run(tool_edit_file, "{\"path\":\"dup.txt\",\"old_string\":\"x\",\"new_string\":\"z\"}", &out) != 0);
     CHECK(strstr(out.p, "occurs 3 times") != NULL);
