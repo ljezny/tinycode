@@ -18,7 +18,7 @@ enum { REQ_PENDING, REQ_VERIFIED, REQ_FAILED, REQ_DEFERRED };
 typedef struct {
     char key[32];        /* e.g. "environment" */
     char title[96];      /* e.g. "Environment check" */
-    char desc[400];
+    char desc[800];
     int optional;        /* "- key?: ..." in the template */
     int review;          /* "(review)": accepted for old templates, no effect */
     int iterative;       /* "(iterative)": steps generated from create_plan iterations */
@@ -30,6 +30,8 @@ typedef struct {
     int autorun;         /* "(auto)" stage: tinycode runs the step's check command first and
                             calls the model only when it fails */
     int sources;         /* "(sources)" on a verify phase: evidence must cite a source */
+    int selftest;        /* "(selftest)": generated step that writes the product's self-test;
+                            its command is kept in the plan and run by tinycode */
     char doc[96];        /* "(doc analysis: A; B)": plans/<plan>.<doc>.md, or a path with
                             '/' relative to the working directory ({plan} = plan name) */
     char sections[200];  /* required "## " sections of that document, ';'-separated */
@@ -75,6 +77,8 @@ typedef struct {
     char *notes;           /* free notes (older plans: plan_note entries) */
     char type[32];         /* plan type (feature, bugfix, research, refactor, task, custom) */
     char repro[200];       /* reproduction command (bugfix), as logged in the journal */
+    char selftest[600];    /* command that runs the product's self-test: it prints one line
+                              per requirement, "R1 PASS" or "R1 FAIL: why" */
     req_t reqs[TPLAN_MAX_REQS];
     int nreq;
     phase_t stages[TPLAN_MAX_STAGES];
@@ -141,6 +145,20 @@ int tplan_check_parses(const char *cmd);
    moves into done_when, so the model's own verdict covers it. Lists them in out (one line
    each); returns how many. */
 int tplan_drop_bad_checks(tplan_t *tp, buf_t *out);
+
+/* Self-test. The product checks itself: its self-test command prints "R1 PASS" or
+   "R1 FAIL: why" for every requirement. tinycode reads those lines; the exit code of the
+   command does not count. */
+/* Is the step the generated "write the self-test" step? */
+int tplan_is_selftest_step(const tplan_t *tp, const step_t *s);
+/* What the output says about one requirement: 1 PASS, -1 FAIL, 0 no line. */
+int tplan_selftest_req(const char *output, const char *id);
+/* Requirements the self-test has to report (not manual, not deferred) that do not report
+   PASS; covers = "R1,R2" limits it to those ids, NULL = all. Lists them in bad
+   ("R3 (FAIL), R5 (no line)") when it is not NULL. 0 = every one of them passes. */
+int tplan_selftest_eval(const tplan_t *tp, const char *output, const char *covers, buf_t *bad);
+/* How many requirements the self-test has to report. */
+int tplan_selftest_reqs(const tplan_t *tp);
 
 /* Phase (or iteration stage) definition of a step; NULL if unknown. */
 const phase_t *tplan_step_phase(const tplan_t *tp, const step_t *s);

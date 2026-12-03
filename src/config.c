@@ -50,6 +50,7 @@ void config_defaults(config_t *c)
     c->compact_at = 80;
     c->plan_remind = 6;
     c->step_budget = 25;
+    c->plan_look = 1;
     c->web_tools = 1;
     c->phase_tools = 1;
     c->repo_map = 1;
@@ -174,6 +175,8 @@ int config_set(config_t *c, const char *key, const char *value)
         tc_strlcpy(c->github_token, value, sizeof c->github_token);
     } else if (strcmp(key, "plan_ask") == 0) {
         c->plan_ask = parse_bool(value);
+    } else if (strcmp(key, "plan_look") == 0) {
+        c->plan_look = parse_bool(value);
     } else if (strcmp(key, "step_budget") == 0) {
         c->step_budget = atoi(value);
     } else if (strcmp(key, "plan_remind") == 0) {

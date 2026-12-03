@@ -138,6 +138,7 @@ anthropic.model = claude-sonnet-5-5
 ```
 
 Globálně ještě `compact_at = 80`, `plans_dir = plans`, `step_budget = 25`, `plan_ask = 0`,
+`plan_look = 1` (model se dívá na obrázek ze selftestu; `0` pro modely bez vidění),
 `phase_tools = 1`, `step_context = auto`, `repo_map = 1` (viz níže).
 
 Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, `detect_context`
@@ -269,7 +270,7 @@ nový soubor v té složce.
 
 | Typ | Průběh | Tvrdé kontroly |
 |---|---|---|
-| **feature** | požadavky → prostředí → analýza → návrh → iterace (implementace, build, test, review) → ověření | viz níže (SDLC) |
+| **feature** | požadavky → prostředí → analýza → návrh → **selftest** → iterace (implementace, build, test, review) → ověření | viz níže (SDLC); produkt se testuje jako celek svým selftestem |
 | **bugfix** | prostředí → **reprodukce** → **příčina + všechny výskyty** → oprava → ověření → regresní test → review | reprodukční příkaz musí **selhat**; po opravě musí **ten samý** příkaz projít + testy; dokumenty `bug.md`, `rootcause.md` (Root cause, All occurrences, Fix strategy); review přečte všechny změněné soubory |
 | **research** | rozsah → zdroje → analýza → report → ověření | otázky Q1… jako požadavky; každá odpověď musí mít zdroj (URL nebo repo/cesta); výsledek `research/<plán>/REPORT.md` + stažené soubory v `research/<plán>/sources/` (nástroj `download`) |
 | **refactor** | prostředí → **baseline** (testy projdou před změnou) → analýza → iterace (změna, build, **celé** testy, review) → ověření | baseline i každá iterace musí projít testy; chování se nemění |
@@ -277,7 +278,8 @@ nový soubor v té složce.
 
 Příznaky ve šablonách: `(run)` příkaz musí projít, `(run-fail)` příkaz musí selhat (stane se
 reprodukcí), `(repro)` reprodukce musí projít, `(readcode)` přečíst změněné soubory,
-`(sources)` odpovědi se zdrojem, `(doc cesta: sekce)` dokument (cesta s `/` je relativní k
+`(sources)` odpovědi se zdrojem, `(selftest)` tinycode vloží krok, který napíše selftest
+produktu (viz níže), `(doc cesta: sekce)` dokument (cesta s `/` je relativní k
 projektu, `{plan}` = název plánu), `(tools: read, write, bash, web)` skupiny nástrojů
 fáze (bez příznaku: všechny), `(auto)` kontrolní příkaz kroku spustí tinycode jako první
 a model volá jen při chybě. `(review)` ze starších šablon se přijme, ale nic nedělá.
@@ -289,8 +291,9 @@ nebo `.tinycode/plan-template.md` v projektu:
 ```
 Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
  ├ Prostředí → Analýza (doc) → Návrh (doc)
- ├ Iterace 1..n:  Implementace → Build (run, auto) → Test (run) → Code review (readcode)
- ├ Ověření: každý požadavek proti akceptačnímu kritériu (verify)
+ ├ Selftest: test celého produktu, napsaný dřív než kód (selftest)
+ ├ Iterace 1..n:  Implementace → Build (run, auto) → Test (run + selftest) → Code review (readcode)
+ ├ Ověření: co hlásí selftest, zbytek model proti akceptačnímu kritériu (verify)
  ├ Nasazení?      volitelné
  └ Dokumentace?   volitelné
 ```
@@ -314,9 +317,34 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
     samostatný úkol, ověří ho nástroji a na konci odpoví na otázku „je splněn? YES/NO“.
     Požadavek s `"manual": true` (posoudí jen člověk – okno se otevře, vypadá to dobře)
     potvrzuje uživatel.
+- *Selftest (test produktu jako celku):* jednotkové testy modely zvládají, ale hotovou věc
+  samy nespustí. Šablona proto vyžaduje, aby se produkt uměl zkontrolovat sám: spuštěný
+  v režimu selftest přehraje bez člověka pevný scénář (stisky kláves, kliknutí, požadavky,
+  argumenty), podívá se, co se stalo, a ke každému požadavku vypíše řádek `R1 PASS` nebo
+  `R1 FAIL: důvod`. Technologii šablona neurčuje – u webu je to stránka otevřená s `?selftest`
+  v prohlížeči bez okna, u programu argument `--selftest`.
+  - Návrh musí mít sekci *Self-test*: čím se selftest spustí, co u každého požadavku udělá
+    a co má vidět, kudy jdou řádky ven.
+  - Krok *Write the self-test* vloží tinycode sám před iterace. Model napíše selftest
+    a skript `selftest.sh` a příkaz pošle jako `check` u `step_done`. tinycode ho spustí
+    a přijme jen tehdy, když ještě **nehlásí** PASS u všeho – funkce totiž ještě neexistuje.
+    Příkaz, který projde předem (`echo R1 PASS`), nic netestuje. Příkaz se uloží do plánu
+    a dál už se nemění; skript a kód selftestu opravit jde.
+  - Po kroku Test v iteraci pustí tinycode selftest sám a požadavky iterace musí hlásit
+    PASS. Jinak dostane model výpis a seznam požadavků, které neprošly.
+  - V ověření se požadavky s řádkem PASS odškrtnou bez volání modelu. Ostatní dostane model
+    k opravě a po jeho hlášení rozhoduje zase selftest, ne odpověď YES.
+  - *Obrazovka:* produkt, na který se dá dívat (stránka, okno), uloží v selftestu i obrázek
+    `selftest.png`. Když selftest v kroku Test projde, musí se model na obrázek podívat
+    (`read_file`) a říct, co na něm je – prázdná, oříznutá nebo rozsypaná obrazovka se
+    z řádků PASS nepozná. Pro modely bez vidění se to vypíná přes `plan_look = 0`.
+  - Požadavky s `"manual": true` selftest nehlásí; zůstávají na uživateli. Když jsou takové
+    všechny, krok selftestu se nevloží.
+  - Vlastní šablona (`plan-template.md`) selftest dostane, až do ní přidáš fázi s příznakem
+    `(selftest)` a sekci *Self-test* do dokumentu návrhu.
 - *Dokumenty fází* `(doc název: Sekce; Sekce)`: analýza zapíše `plans/<plán>.analysis.md`
   (*Current state, Relevant files, Constraints and risks*), návrh `plans/<plán>.design.md`
-  (*Structure, Files, Interfaces, Requirements coverage*). Fázi nejde uzavřít, dokud dokument
+  (*Structure, Files, Interfaces, Requirements coverage, Self-test*). Fázi nejde uzavřít, dokud dokument
   neexistuje a nemá všechny sekce. Cesty vidí model v deníku a code review se odkazuje na
   návrh. V `plans/<plán>.md` jsou na dokumenty odkazy.
 - *Deník:* tinycode u kroku zapisuje čtené/zapsané/upravené soubory a příkazy s výsledkem
@@ -328,7 +356,7 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
   požadavků a důkazů).
 - *Šablona:* `/plan template` vytvoří `~/.tinycode/plan-template.md` k úpravě
   (`.tinycode/plan-template.md` pro projekt). Sekce `## Phases` (příznaky `?`,
-  `(iterative)`, `(verify)`) a `## Iteration stages` (`(run)`, `(auto)`, `(readcode)`). Šablona bez
+  `(iterative)`, `(selftest)`, `(verify)`) a `## Iteration stages` (`(run)`, `(auto)`, `(readcode)`). Šablona bez
   `(iterative)` fáze = jednoduchý plán jen z kroků; bez sekce `## Phases` = volný plán.
 
 **Limit délky odpovědi (`max_tokens`):** výchozí je 32768 pro Ollamu a 32000 pro Anthropic

@@ -933,21 +933,20 @@ yes 6
 resp_tool "$S/resp_7" d1 write_file '{"path":"plans/calc.analysis.md","content":"# Analysis\n\n## Current state\nEmpty directory, nothing to reuse.\n\n## Relevant files\nNone yet.\n\n## Constraints and risks\nOnly cc is available.\n"}'
 resp_text "$S/resp_8" "empty dir, see analysis doc"
 yes 9
-resp_tool "$S/resp_10" d2 write_file '{"path":"plans/calc.design.md","content":"# Design\n\n## Structure\nOne program.\n\n## Files\ncalc.c, Makefile\n\n## Interfaces\nmain(argc, argv)\n\n## Requirements coverage\nR1: calc.c main\n"}'
+resp_tool "$S/resp_10" d2 write_file '{"path":"plans/calc.design.md","content":"# Design\n\n## Structure\nOne program.\n\n## Files\ncalc.c, Makefile\n\n## Interfaces\nmain(argc, argv)\n\n## Requirements coverage\nR1: calc.c main\n\n## Self-test\nStart: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout.\n"}'
 resp_text "$S/resp_11" "single calc.c"
 yes 12
-resp_tool "$S/resp_13" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
-resp_text "$S/resp_14" "written"
-yes 15
-resp_text "$S/resp_16" "tests ok"
-resp_text "$S/resp_17" "reviewed"
-yes 18
-resp_tool "$S/resp_19" r1 read_file '{"path":"calc.c"}'
-resp_text "$S/resp_20" "no issues"
-yes 21
-resp_tool "$S/resp_22" b1 bash '{"command":"true"}'
-resp_text "$S/resp_23" "./calc 2 + 3 printed 5"
-yes 24
+resp_tool "$S/resp_13" s1 write_file '{"path":"selftest.sh","content":"if test -f calc.c; then echo \"R1 PASS\"; else echo \"R1 FAIL: calc.c is missing\"; fi\n"}'
+resp_tool "$S/resp_14" s2 step_done '{"report":"selftest.sh written, it fails without the program","check":"sh selftest.sh"}'
+resp_tool "$S/resp_15" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
+resp_text "$S/resp_16" "written"
+yes 17
+resp_text "$S/resp_18" "tests ok"
+resp_text "$S/resp_19" "reviewed"
+yes 20
+resp_tool "$S/resp_21" r1 read_file '{"path":"calc.c"}'
+resp_text "$S/resp_22" "no issues"
+yes 23
 start_mock "mode = auto"
 run_tc_stdin '/plan feature kalkulacka\nno decimals\ny\n/exit\n'
 stop_mock
@@ -960,20 +959,67 @@ check "sdlc: step 1 given" has "$T/log/req_3.json" 'Do step 1 now: Check cc'
 check "sdlc: doc path in prompt" has "$T/log/req_5.json" 'produces the document plans/calc.analysis.md'
 check "sdlc: analysis doc demanded" has "$T/log/req_7.json" 'write its document first: exactly plans/calc.analysis.md (write_file, full path /'
 check "sdlc: no checkpoint" hasnt "$T/log/req_10.json" 'CHECKPOINT'
-check "sdlc: docs listed in journal" has "$T/log/req_13.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
+check "sdlc: self-test explained in the template" has "$T/log/req_1.json" 'selftest: Self-test first'
+check "sdlc: self-test step given" has "$T/log/req_13.json" 'CURRENT STEP 4: Write the self-test'
+check "sdlc: self-test step explained" has "$T/log/req_13.json" 'Lines expected: R1.'
+check "sdlc: self-test run when reported" has "$T/out" 'check(sh selftest.sh)'
+check "sdlc: self-test command kept" has "$T/work/plans/calc.json" '"selftest":"sh selftest.sh"'
+check "sdlc: self-test shown to later steps" has "$T/log/req_15.json" 'Self-test of the product: `sh selftest.sh`'
+check "sdlc: docs listed in journal" has "$T/log/req_15.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
 check "sdlc: build run by tinycode, no model call" has "$T/work/plans/calc.json" '"note":"tinycode ran `true`: exit 0"'
-check "sdlc: test command announced" has "$T/log/req_16.json" 'tinycode itself runs `test -f calc.c`'
+check "sdlc: test command announced" has "$T/log/req_18.json" 'tinycode itself runs `test -f calc.c`'
 check "sdlc: test command run" has "$T/work/plans/calc.json" 'ran `test -f calc.c` -> exit 0'
-check "sdlc: review refers to design" has "$T/log/req_17.json" 'Check the code against the design in plans/calc.design.md'
-check "sdlc: review needs reading" has "$T/log/req_19.json" 'read_file these files'
-check "sdlc: requirement checked on its own" has "$T/log/req_22.json" 'Verify requirement R1 now: adds two numbers'
-check "sdlc: requirement verified" has "$T/work/plans/calc.json" '"status":"verified","evidence":"./calc 2 + 3 printed 5"'
+check "sdlc: self-test announced in the test step" has "$T/log/req_18.json" 'it must report PASS for R1'
+check "sdlc: review refers to design" has "$T/log/req_19.json" 'Check the code against the design in plans/calc.design.md'
+check "sdlc: review needs reading" has "$T/log/req_21.json" 'read_file these files'
+check "sdlc: requirement verified by the self-test" has "$T/out" 'requirement R1 verified by the self-test'
+check "sdlc: requirement verified" has "$T/work/plans/calc.json" '"status":"verified","evidence":"self-test `sh selftest.sh` reports R1 PASS"'
 check "sdlc: md iteration header" has "$T/work/plans/calc.md" '### Iteration 1: Addition (R1)'
 check "sdlc: md requirements" has "$T/work/plans/calc.md" '## Requirements (1/1 verified)'
 check "sdlc: md links docs" has "$T/work/plans/calc.md" '\[calc.design.md\](calc.design.md)'
 check "sdlc: md shows the check" has "$T/work/plans/calc.md" 'Check (run by tinycode): `true`'
 check "sdlc: complete" has "$T/out" 'plan complete'
-check "sdlc: no extra requests" [ ! -f "$T/log/req_25.json" ]
+check "sdlc: md shows the self-test" has "$T/work/plans/calc.md" 'Self-test (run by tinycode): `sh selftest.sh`'
+check "sdlc: no model call for the verification" [ ! -f "$T/log/req_24.json" ]
+
+# 30c. self-test: the command comes with the report, must not pass yet, then decides
+setup selftest
+mkdir -p "$T/work/plans"
+printf '{"title":"G","phases":[{"key":"selftest","title":"Self-test first","selftest":true},{"key":"iterations","title":"Iterations","iterative":true},{"key":"verification","title":"Verification","verify":true}],"stages":[{"key":"implement","title":"Implement"},{"key":"test","title":"Test","run":true}],"requirements":[{"id":"R1","text":"moves","acceptance":"left key moves the piece","status":"pending"},{"id":"R2","text":"clears","acceptance":"a full row disappears","status":"pending"},{"id":"R3","text":"looks good","acceptance":"nice colours","status":"pending","manual":true}],"steps":[{"id":1,"phase":"selftest","title":"Write the self-test","done_when":"it fails","status":"pending"},{"id":2,"phase":"iterations","iter":1,"stage":"implement","covers":"R1,R2,R3","title":"Implement: game","done_when":"written","status":"pending"},{"id":3,"phase":"iterations","iter":1,"stage":"test","covers":"R1,R2,R3","title":"Test: game","done_when":"tests pass","status":"pending"},{"id":4,"phase":"verification","title":"Verify requirements against acceptance criteria","done_when":"every requirement is verified","status":"pending"}]}' > "$T/work/plans/g.json"
+resp_tool "$S/resp_1" a1 step_done '{"report":"self-test written"}'
+resp_tool "$S/resp_2" a2 step_done '{"report":"self-test written","check":"echo R1 PASS; echo R2 PASS"}'
+resp_tool "$S/resp_3" a3 write_file '{"path":"selftest.sh","content":"for r in R1 R2; do if grep -q $r game.txt 2>/dev/null; then echo \"$r PASS\"; else echo \"$r FAIL: not in the game\"; fi; done\nprintf \"\\211PNG\\r\\n\\032\\n\" > selftest.png\n"}'
+resp_tool "$S/resp_4" a4 step_done '{"report":"selftest.sh starts the game","check":"sh selftest.sh"}'
+resp_tool "$S/resp_5" b1 write_file '{"path":"game.txt","content":"R1\n"}'
+resp_text "$S/resp_6" "game written"
+yes 7
+resp_tool "$S/resp_8" c1 bash '{"command":"true"}'
+resp_text "$S/resp_9" "tests pass"
+resp_tool "$S/resp_10" c2 write_file '{"path":"game.txt","content":"R1\nR2\n"}'
+resp_text "$S/resp_11" "row clearing fixed"
+resp_tool "$S/resp_12" c3 read_file '{"path":"selftest.png"}'
+resp_text "$S/resp_13" "the picture shows the board with both rows"
+start_mock "mode = auto
+plan_ask = 0"
+run_tc -p "/plan resume g"
+stop_mock
+check "selftest: step explained" has "$T/log/req_1.json" 'Self-test step. Do these three things'
+check "selftest: only reported requirements expected" has "$T/log/req_1.json" 'Lines expected: R1, R2.'
+check "selftest: command demanded" has "$T/log/req_2.json" 'give the command that starts the product in self-test mode'
+check "selftest: passing before the feature refused" has "$T/log/req_3.json" 'already reports PASS for every requirement'
+check "selftest: failing self-test accepted" has "$T/work/plans/g.json" '"selftest":"sh selftest.sh"'
+check "selftest: no verdict question" hasnt "$T/log/req_5.json" 'really finished'
+check "selftest: run after the test step" has "$T/log/req_10.json" 'does not report PASS for: R2 (FAIL)'
+check "selftest: output goes to the model" has "$T/log/req_10.json" 'R2 FAIL: not in the game'
+check "selftest: R1 verified without the model" has "$T/work/plans/g.json" '"evidence":"self-test `sh selftest.sh` reports R1 PASS"'
+check "selftest: R2 verified without the model" has "$T/work/plans/g.json" '"evidence":"self-test `sh selftest.sh` reports R2 PASS"'
+check "selftest: manual requirement left to the user" has "$T/work/plans/g.json" '"status":"deferred"'
+check "selftest: plan completes" has "$T/err" 'plan complete'
+check "selftest: screenshot explained" has "$T/log/req_1.json" 'saves a picture of the final screen as selftest.png'
+check "selftest: model must look at the screenshot" has "$T/log/req_12.json" 'Look at it now (read_file selftest.png)'
+check "selftest: screenshot sent as an image" has "$T/log/req_13.json" '"type":"image"'
+check "selftest: look recorded" has "$T/work/plans/g.json" 'read selftest.png'
+check "selftest: no request for the verification" [ ! -f "$T/log/req_14.json" ]
 
 # 31. output limit: text-only cut-off -> nudge and continue; truncated tool call not run
 setup maxtok

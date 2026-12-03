@@ -236,10 +236,11 @@ static const char *DONE_SCHEMA =
     "\"report\":{\"type\":\"string\",\"description\":\"What you did, what you found, the "
     "evidence (commands and their results). Later steps see only this.\"},"
     "\"check\":{\"type\":\"string\",\"description\":\"One shell command that proves the step "
-    "is done right now, e.g. 'make', 'swift build', 'test -f out.txt', 'grep -q main src/a.c'. "
+    "is done right now, e.g. 'make', 'swift build', 'sh run_tests.sh', 'test -f out.txt'. "
     "tinycode runs it itself and closes the step only when it exits 0. Only the command - no "
     "description. Must finish on its own. Leave it out when no command can prove the step "
-    "(reading, analysis).\"}"
+    "(reading, analysis). In the self-test step: the command that starts the product's "
+    "self-test, e.g. 'sh selftest.sh'.\"}"
     "},\"required\":[\"report\"]}";
 static const char *ASK_DESC =
     "Ask the user one question and wait for the answer. Only for what you cannot find out "

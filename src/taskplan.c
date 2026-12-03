@@ -31,18 +31,34 @@ static const char *DEFAULT_TEMPLATE =
     "and calls you only when it fails.\n"
     "A requirement only a person can judge (it looks right, the app window opens) gets\n"
     "\"manual\": true - tinycode asks the user instead of you.\n"
+    "Self-test: the finished product must be able to check itself as a whole. Started in\n"
+    "self-test mode it runs a fixed scenario WITHOUT a person - it performs the actions a\n"
+    "user would (input, key press, click, request, argument), looks at what happened and\n"
+    "prints one line per requirement: \"R1 PASS\" or \"R1 FAIL: what was wrong\". It runs the\n"
+    "REAL product through the same entry point a user starts, not copies of its functions.\n"
+    "A product with something to look at (a page, a window) also saves a picture of its\n"
+    "final screen as selftest.png; you look at it (read_file) to check what the user sees.\n"
+    "`(selftest)`: tinycode adds the step that writes the self-test BEFORE the feature code;\n"
+    "from then on tinycode runs the self-test itself after every iteration and at the end.\n"
     "\n"
     "## Phases\n"
     "- environment: Environment check - verify the tools the task needs (compiler, build\n"
-    "  tool, interpreter, libraries) and their versions. Look at the version control state\n"
-    "  too, if the project uses one (uncommitted changes, current branch). (tools: read, bash)\n"
+    "  tool, interpreter, libraries) and their versions, and what can start the finished\n"
+    "  product without a person (a headless browser, the program itself, a test runner).\n"
+    "  Look at the version control state too, if the project uses one (uncommitted changes,\n"
+    "  current branch). (tools: read, bash)\n"
     "- analysis: Analysis of the current state - inspect the project in depth: layout,\n"
     "  relevant code, build system, conventions, existing tests. For a new project confirm\n"
     "  the directory is empty. (doc analysis: Current state; Relevant files;\n"
     "  Constraints and risks)\n"
     "- design: Solution design - files, modules, data structures and interfaces, and which\n"
-    "  requirement each part covers. (doc design: Structure; Files; Interfaces;\n"
-    "  Requirements coverage)\n"
+    "  requirement each part covers. In the section \"Self-test\" answer three things:\n"
+    "  1. Start - the exact command that starts the product in self-test mode;\n"
+    "  2. Scenario - for every requirement the user action the self-test performs and what\n"
+    "  it must observe afterwards; 3. Report - how the PASS/FAIL lines get to the command's\n"
+    "  output. (doc design: Structure; Files; Interfaces; Requirements coverage; Self-test)\n"
+    "- selftest: Self-test first - write the self-test from the design before the feature\n"
+    "  code. (selftest) (tools: read, write, bash)\n"
     "- iterations: Iterations - every iteration becomes 4 steps (implement, build, test,\n"
     "  review), so keep them few: a small change (one or two files) is ONE iteration that\n"
     "  covers all requirements. Split only larger work; each iteration ends in a working,\n"
@@ -71,7 +87,13 @@ static const char *DEFAULT_TEMPLATE =
     "## Rules\n"
     "- Each step is small: about 1-5 tool calls.\n"
     "- Each step has a concrete, checkable done_when.\n"
-    "- Requirements are testable: the acceptance criterion says how to check them.\n";
+    "- Requirements are testable: the acceptance criterion says how to check them.\n"
+    "- A test runs the product and looks at what it does. Reading the source is not a test:\n"
+    "  grep, \"the file exists\" and \"the function is defined\" prove nothing. A command that\n"
+    "  cannot fail (open, echo) is not a test. Never rewrite product code in another language\n"
+    "  to test it.\n"
+    "- Do not change the self-test to make it pass. If one of its checks is wrong, say why\n"
+    "  in your report and fix that check only.\n";
 
 static const char *BUGFIX_TEMPLATE =
     "# Plan template: bugfix\n"
@@ -412,6 +434,7 @@ static void take_flags(char *line, phase_t *ph)
     if (strip_flag(line, "(review)")) ph->review = 1;
     if (strip_flag(line, "(iterative)")) ph->iterative = 1;
     if (strip_flag(line, "(verify)")) ph->verify = 1;
+    if (strip_flag(line, "(selftest)")) ph->selftest = 1;
     if (strip_flag(line, "(run)")) ph->run = 1;
     if (strip_flag(line, "(auto)")) ph->autorun = 1;
     if (strip_flag(line, "(readcode)")) ph->readcode = 1;
@@ -491,6 +514,7 @@ static int parse_list(const char *t, const char *section, phase_t *out, int max)
             if (flags.review) cur->review = 1;
             if (flags.iterative) cur->iterative = 1;
             if (flags.verify) cur->verify = 1;
+            if (flags.selftest) cur->selftest = 1;
             if (flags.run) cur->run = 1;
             if (flags.readcode) cur->readcode = 1;
             if (flags.runfail) cur->runfail = 1;
@@ -622,6 +646,12 @@ void tplan_set_stages(tplan_t *tp, const phase_t *stages, int n)
     int i;
     tp->nstages = 0;
     for (i = 0; i < n && i < TPLAN_MAX_STAGES; i++) tp->stages[tp->nstages++] = stages[i];
+}
+
+/* phases whose steps tinycode generates itself */
+static int gen_phase(const phase_t *ph)
+{
+    return ph->iterative || ph->verify || ph->selftest;
 }
 
 static int stage_index(const tplan_t *tp, const char *key)
@@ -992,7 +1022,7 @@ static int plan_problems(const tplan_t *tp, const json_value *in, int sdlc, int 
                 buf_printf(out, "\n- Step %d has %s phase \"%s\".", i,
                            *ph ? "an unknown" : "no", ph);
                 n++;
-            } else if (tp->phases[pi].iterative || tp->phases[pi].verify) {
+            } else if (gen_phase(&tp->phases[pi])) {
                 buf_printf(out, "\n- Step %d uses phase \"%s\", whose steps tinycode generates "
                            "itself - %s.", i, ph, tp->phases[pi].iterative
                                ? "describe that work in 'iterations'" : "leave it out");
@@ -1002,7 +1032,7 @@ static int plan_problems(const tplan_t *tp, const json_value *in, int sdlc, int 
     }
     for (k = 0; k < tp->nphases; k++) {
         int found = 0;
-        if (tp->phases[k].optional || tp->phases[k].iterative || tp->phases[k].verify) continue;
+        if (tp->phases[k].optional || gen_phase(&tp->phases[k])) continue;
         for (s = steps && steps->type == JSON_ARRAY ? steps->u.kids.head : NULL; s; s = s->next)
             if (s->type == JSON_OBJECT && !strcmp(json_get_str(s, "phase", ""),
                                                   tp->phases[k].key))
@@ -1045,7 +1075,7 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
             if (tp->nphases) {
                 buf_puts(&m, "\nPhases that take 'steps' (in this order):");
                 for (k = 0; k < tp->nphases; k++)
-                    if (!tp->phases[k].iterative && !tp->phases[k].verify)
+                    if (!gen_phase(&tp->phases[k]))
                         buf_printf(&m, " %s%s", tp->phases[k].key,
                                    tp->phases[k].optional ? "(optional)" : "");
             }
@@ -1106,14 +1136,14 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
                 buf_printf(&m, "Step %d (\"%s\") has %s phase \"%s\". Use one of:", nt,
                            st->title, st->phase[0] ? "an unknown" : "no", st->phase);
                 for (k = 0; k < tp->nphases; k++)
-                    if (!tp->phases[k].iterative && !tp->phases[k].verify)
+                    if (!gen_phase(&tp->phases[k]))
                         buf_printf(&m, " %s", tp->phases[k].key);
                 buf_puts(&m, ".");
                 tc_strlcpy(err, m.p, errlen);
                 buf_free(&m);
                 goto done;
             }
-            if (tp->phases[pi].iterative || tp->phases[pi].verify) {
+            if (gen_phase(&tp->phases[pi])) {
                 snprintf(err, errlen, "Step %d (\"%s\") uses phase \"%s\", whose steps tinycode "
                          "generates itself (%s). Do not list them in 'steps'.", nt, st->title,
                          st->phase, tp->phases[pi].iterative
@@ -1161,7 +1191,7 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
     }
     for (k = 0; k < tp->nphases; k++) { /* required phases need steps */
         int found = 0;
-        if (tp->phases[k].optional || tp->phases[k].iterative || tp->phases[k].verify) continue;
+        if (tp->phases[k].optional || gen_phase(&tp->phases[k])) continue;
         for (j = 0; j < nt; j++)
             if (strcmp(tmp[j].phase, tp->phases[k].key) == 0) found = 1;
         if (!found) {
@@ -1192,6 +1222,14 @@ int tplan_from_input(tplan_t *tp, const json_value *in, const phase_t *phases, i
                     no += added;
                     it++;
                 }
+            } else if (ph->selftest) {
+                if (!tplan_selftest_reqs(tp)) continue; /* only the user can judge them all */
+                if (no >= TPLAN_MAX_STEPS) goto toobig;
+                fill_step(&out[no++], ph->key, "Write the self-test",
+                          "Write the product's self-test and the script that starts it; give "
+                          "the start command as step_done 'check'.",
+                          "the self-test command runs and does not report PASS for every "
+                          "requirement yet, because the feature is not written");
             } else if (ph->verify) {
                 if (no >= TPLAN_MAX_STEPS) goto toobig;
                 fill_step(&out[no++], ph->key, "Verify requirements against acceptance criteria",
@@ -1311,6 +1349,7 @@ json_value *tplan_to_json(const tplan_t *tp)
         json_set(j, "stages", sa);
     }
     if (tp->notes && *tp->notes) json_set(j, "notes", json_string(tp->notes));
+    if (tp->selftest[0]) json_set(j, "selftest", json_string(tp->selftest));
     if (tp->nphases) {
         json_value *ph = json_array();
         for (i = 0; i < tp->nphases; i++) {
@@ -1331,6 +1370,7 @@ json_value *tplan_to_json(const tplan_t *tp)
                 json_set(o, "sections", json_string(tp->phases[i].sections));
             }
             if (tp->phases[i].verify) json_set(o, "verify", json_bool(1));
+            if (tp->phases[i].selftest) json_set(o, "selftest", json_bool(1));
             if (tp->phases[i].tools[0]) json_set(o, "tools", json_string(tp->phases[i].tools));
             json_push(ph, o);
         }
@@ -1347,6 +1387,7 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
     tp->title = xstrdup(json_get_str(j, "title", "Plan"));
     tc_strlcpy(tp->type, json_get_str(j, "type", ""), sizeof tp->type);
     tc_strlcpy(tp->repro, json_get_str(j, "repro", ""), sizeof tp->repro);
+    tc_strlcpy(tp->selftest, json_get_str(j, "selftest", ""), sizeof tp->selftest);
     tp->task = xstrdup(json_get_str(j, "task", ""));
     if (json_get_str(j, "notes", NULL)) tp->notes = xstrdup(json_get_str(j, "notes", ""));
     for (s = json_get(j, "steps") ? json_get(j, "steps")->u.kids.head : NULL; s; s = s->next) {
@@ -1383,6 +1424,7 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         ph->review = json_get_bool(s, "review", 0);
         ph->iterative = json_get_bool(s, "iterative", 0);
         ph->verify = json_get_bool(s, "verify", 0);
+        ph->selftest = json_get_bool(s, "selftest", 0);
         ph->run = json_get_bool(s, "run", 0);
         ph->runfail = json_get_bool(s, "run_fail", 0);
         ph->repro = json_get_bool(s, "repro", 0);
@@ -1600,7 +1642,7 @@ static int is_gen_phase(const tplan_t *tp, const char *phase, int *iterative)
 {
     int pi = phase_index(tp, phase);
     if (iterative) *iterative = pi >= 0 && tp->phases[pi].iterative;
-    return pi >= 0 && (tp->phases[pi].iterative || tp->phases[pi].verify);
+    return pi >= 0 && gen_phase(&tp->phases[pi]);
 }
 
 static int sort_key_cmp(const tplan_t *tp, const step_t *a, const step_t *b)
@@ -1704,7 +1746,7 @@ int tplan_revise(tplan_t *tp, const json_value *in, char *err, size_t errlen)
     }
     for (k = 0; k < tp->nphases; k++) { /* required phases still covered */
         int found = 0;
-        if (tp->phases[k].optional || tp->phases[k].iterative || tp->phases[k].verify) continue;
+        if (tp->phases[k].optional || gen_phase(&tp->phases[k])) continue;
         for (i = 0; i < nk; i++)
             if (strcmp(keep[i].phase, tp->phases[k].key) == 0) found = 1;
         for (i = 0; i < na; i++)
@@ -2200,6 +2242,132 @@ int tplan_edit(tplan_t *tp, int id, const char *title, const char *detail,
     return 0;
 }
 
+/* ---------------- self-test ---------------- */
+
+int tplan_is_selftest_step(const tplan_t *tp, const step_t *s)
+{
+    int pi = phase_index(tp, s->phase);
+    return pi >= 0 && tp->phases[pi].selftest && !s->stage[0];
+}
+
+static int st_alnum(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+int tplan_selftest_req(const char *output, const char *id)
+{
+    size_t n = strlen(id);
+    const char *p = output;
+    int pass = 0;
+    if (!n || !output) return 0;
+    while ((p = strstr(p, id)) != NULL) {
+        const char *q = p + n;
+        if (p > output && st_alnum(p[-1])) { p = q; continue; }
+        p = q;
+        while (*q == ' ' || *q == '\t' || *q == ':' || *q == '=' || *q == '-') q++;
+        if (q == p) continue; /* "R10" is not "R1" */
+        if (!strncmp(q, "FAIL", 4) && !st_alnum(q[4])) return -1;
+        if (!strncmp(q, "PASS", 4) && !st_alnum(q[4])) pass = 1;
+    }
+    return pass;
+}
+
+static int st_reported(const req_t *q)
+{
+    return !q->manual && q->status != REQ_DEFERRED;
+}
+
+int tplan_selftest_reqs(const tplan_t *tp)
+{
+    int i, n = 0;
+    for (i = 0; i < tp->nreq; i++)
+        if (st_reported(&tp->reqs[i])) n++;
+    return n;
+}
+
+int tplan_selftest_eval(const tplan_t *tp, const char *output, const char *covers, buf_t *bad)
+{
+    int i, n = 0;
+    for (i = 0; i < tp->nreq; i++) {
+        const req_t *q = &tp->reqs[i];
+        int r;
+        if (!st_reported(q)) continue;
+        if (covers && !covers_has(covers, q->id)) continue;
+        r = tplan_selftest_req(output, q->id);
+        if (r > 0) continue;
+        if (bad) buf_printf(bad, "%s%s (%s)", n ? ", " : "", q->id, r < 0 ? "FAIL" : "no line");
+        n++;
+    }
+    return n;
+}
+
+/* A browser that can load a page without a window, or NULL. */
+static const char *headless_browser(void)
+{
+    static const char *const B[] = {
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+        "/snap/bin/chromium", NULL};
+    int i;
+    for (i = 0; B[i]; i++)
+        if (access(B[i], X_OK) == 0) return B[i];
+    return NULL;
+}
+
+/* What the model has to do in the generated self-test step. */
+static void selftest_brief(const tplan_t *tp, buf_t *out)
+{
+    const char *br = headless_browser();
+    int i, first = 1;
+    buf_puts(out,
+        "Self-test step. Do these three things:\n"
+        "1. Write the self-test described in the design (section \"Self-test\"): code inside "
+        "the product that, in self-test mode, performs the user's actions (input, key press, "
+        "click, request, argument), looks at the result and reports one line per requirement: "
+        "\"R1 PASS\" or \"R1 FAIL: what was wrong\".\n"
+        "2. Write the script selftest.sh that starts the product in self-test mode and prints "
+        "those lines. When the product has something to look at (a page, a window), the "
+        "script also saves a picture of the final screen as selftest.png - you will be asked "
+        "to look at it.\n"
+        "3. Call step_done with check \"sh selftest.sh\". The command stays fixed for the "
+        "whole plan; the script and the self-test code can still be corrected later.\n"
+        "Lines expected:");
+    for (i = 0; i < tp->nreq; i++)
+        if (st_reported(&tp->reqs[i])) {
+            buf_printf(out, "%s %s", first ? "" : ",", tp->reqs[i].id);
+            first = 0;
+        }
+    buf_puts(out,
+        ".\ntinycode runs the command now: it must NOT report PASS for everything yet, because "
+        "the feature is not written. Write only the self-test in this step, not the feature. "
+        "tinycode runs the command again after every iteration and at the end; then the "
+        "requirements must report PASS.\n"
+        "Not a test: grep in the source, \"the file exists\", a command that cannot fail (open, "
+        "echo), a copy of the product's code in another language.\n"
+        "What selftest.sh can contain:\n");
+    if (br)
+        buf_printf(out, "- web page: \"%s\" --headless --disable-gpu "
+                        "--virtual-time-budget=5000 --dump-dom \"file://$PWD/index.html?selftest\" "
+                        "2>/dev/null | grep -oE 'R[0-9]+ (PASS|FAIL)[^<|]*'\n  (the page, opened "
+                        "with ?selftest, plays the scenario and puts the lines into document.title, "
+                        "joined with \" | \")\n  picture: \"%s\" --headless --disable-gpu "
+                        "--virtual-time-budget=5000 --window-size=1000,800 "
+                        "--screenshot=selftest.png \"file://$PWD/index.html?selftest\" "
+                        "2>/dev/null\n", br, br);
+    else
+        buf_puts(out, "- web page: no headless browser was found on this machine - run the "
+                      "page's script with a runner that is installed (see the environment "
+                      "step), or mark what cannot be checked \"manual\"\n");
+    buf_puts(out,
+        "- program or desktop app: ./app --selftest   (it runs the scenario, prints the lines "
+        "and exits; an app with a window also saves that window as selftest.png before it "
+        "exits)\n"
+        "- server: start it in the background, send the requests, print the lines, stop it\n");
+}
+
 /* ---------------- rendering ---------------- */
 
 static const char *phase_title(const tplan_t *tp, const char *key)
@@ -2284,6 +2452,7 @@ void tplan_render_md(const tplan_t *tp, buf_t *out)
         }
         buf_puts(out, "\n");
     }
+    if (tp->selftest[0]) buf_printf(out, "Self-test (run by tinycode): `%s`\n\n", tp->selftest);
     for (i = 0; i < tp->n; i++) {
         const step_t *s = &tp->steps[i];
         if (new_phase(tp, i)) buf_printf(out, "%s## %s\n\n", i ? "\n" : "", phase_title(tp, s->phase));
@@ -2414,6 +2583,10 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
             buf_printf(out, "%s %s: %s | acceptance: %s\n", req_mark(tp->reqs[i].status),
                        tp->reqs[i].id, tp->reqs[i].text, tp->reqs[i].acceptance);
     }
+    if (tp->selftest[0])
+        buf_printf(out, "\nSelf-test of the product: `%s` - it prints \"R1 PASS\" or \"R1 FAIL: "
+                        "why\" per requirement; tinycode runs it after every iteration and at the "
+                        "end. Run it yourself to see what still fails.\n", tp->selftest);
     /* journal: what was done so far (survives compaction) */
     {
         int any = 0;
@@ -2544,6 +2717,11 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
                         buf_printf(out, "Check the code against the design in %s.\n", path);
                 }
         }
+        if (tplan_is_selftest_step(tp, cur)) selftest_brief(tp, out);
+        if (tp->selftest[0] && cur->stage[0] && strstr(cur->stage, "test") && cur->covers[0])
+            buf_printf(out, "When you finish, tinycode runs the self-test `%s`: it must report "
+                            "PASS for %s. If the self-test does not cover one of them yet, extend "
+                            "it.\n", tp->selftest, cur->covers);
         if (*cur->detail) buf_printf(out, "Details: %s\n", cur->detail);
         buf_printf(out, "Done when: %s\n", cur->done_when);
         if (cur->check && *cur->check)

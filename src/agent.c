@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
@@ -1003,6 +1004,7 @@ static json_value *run_tool(agent_t *a, const json_value *use)
                 return tool_result(id, err, 1);
             }
             snprintf(txt, sizeof txt, "Image %s (%s)", json_get_str(input, "path", ""), info);
+            if (a->tp && !a->plan_mode) journal_tool(a, name, input, 0, txt);
             ui_tool_result(txt, 0);
             res = tool_result(id, txt, 0);
             content = json_array();
@@ -1885,7 +1887,7 @@ static int step_retry(agent_t *a, step_t *s, int *tries, const char *why)
     return 1;
 }
 
-static void req_brief(buf_t *what, const req_t *q)
+static void req_brief(agent_t *a, buf_t *what, const req_t *q)
 {
     buf_reset(what);
     buf_printf(what, "Verify requirement %s now: %s\nAcceptance criterion: %s\nCheck it "
@@ -1893,6 +1895,44 @@ static void req_brief(buf_t *what, const req_t *q)
                      "not rely on memory. If it is not met, fix it and check again. Then "
                      "report what you ran and what it showed.",
                q->id, q->text, q->acceptance);
+    if (a->tp->selftest[0] && !q->manual)
+        buf_printf(what, "\nThe product's self-test `%s` does not report \"%s PASS\". tinycode "
+                         "runs it again after your report and needs that line: fix the product, "
+                         "or add the missing check for %s to the self-test.",
+                   a->tp->selftest, q->id, q->id);
+}
+
+/* Did the self-test just save a picture of the product's screen? */
+static int selftest_shot(time_t since)
+{
+    struct stat sb;
+    return stat("selftest.png", &sb) == 0 && sb.st_mtime >= since &&
+           image_file_ok("selftest.png");
+}
+
+/* Has the model looked at that picture in this step, after its last change to a file? */
+static int looked_at_shot(const step_t *s)
+{
+    const char *l = s->log;
+    int looked = 0;
+    while (l && *l) {
+        const char *nl = strchr(l, '\n');
+        size_t len = nl ? (size_t)(nl - l) : strlen(l);
+        if (len >= 17 && !strncmp(l, "read ", 5) && !memcmp(l + len - 12, "selftest.png", 12))
+            looked = 1;
+        else if (!strncmp(l, "wrote ", 6) || !strncmp(l, "edited ", 7) ||
+                 !strncmp(l, "appended ", 9))
+            looked = 0;
+        l = nl ? nl + 1 : NULL;
+    }
+    return looked;
+}
+
+/* Run the plan's self-test; the output goes to out. 0 = it ran. */
+static int run_selftest(agent_t *a, buf_t *out)
+{
+    buf_reset(out);
+    return run_check(a, a->tp->selftest, out) < 0 ? -1 : 0;
 }
 
 /* The same for one requirement of the verification step. 0 = given up: it stays failed. */
@@ -1911,7 +1951,7 @@ static int req_retry(agent_t *a, step_t *s, req_t *q, int *tries, const char *wh
     ui_info("[requirement %s: starting over with a different approach]", q->id);
     buf_init(&what);
     buf_init(&extra);
-    req_brief(&what, q);
+    req_brief(a, &what, q);
     buf_printf(&extra, "tinycode stopped your previous attempt: %s.\nDo NOT repeat it - take "
                        "a different approach.", why);
     step_begin(a, s, 1, what.p, extra.p, NULL);
@@ -1926,7 +1966,29 @@ static int req_retry(agent_t *a, step_t *s, req_t *q, int *tries, const char *wh
 static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
 {
     char err[600];
-    int i, keep = !strcmp(a->cfg->step_context, "keep");
+    int i, keep = !strcmp(a->cfg->step_context, "keep"), open_reqs = 0;
+    for (i = 0; i < a->tp->nreq; i++)
+        if (!a->tp->reqs[i].manual && (a->tp->reqs[i].status == REQ_PENDING ||
+                                       a->tp->reqs[i].status == REQ_FAILED))
+            open_reqs++;
+    if (a->tp->selftest[0] && open_reqs) {
+        /* what the product's self-test reports as PASS is verified without the model */
+        buf_t out;
+        buf_init(&out);
+        if (run_selftest(a, &out) == 0)
+            for (i = 0; i < a->tp->nreq; i++) {
+                req_t *q = &a->tp->reqs[i];
+                char ev[700];
+                if (q->manual || (q->status != REQ_PENDING && q->status != REQ_FAILED)) continue;
+                if (tplan_selftest_req(buf_str(&out), q->id) <= 0) continue;
+                snprintf(ev, sizeof ev, "self-test `%.500s` reports %s PASS", a->tp->selftest,
+                         q->id);
+                if (tplan_verify_req(a->tp, q->id, "verified", ev, err, sizeof err) == 0)
+                    ui_info("[requirement %s verified by the self-test]", q->id);
+            }
+        buf_free(&out);
+        agent_plan_changed(a);
+    }
     for (i = 0; i < a->tp->nreq; i++) {
         req_t *q = &a->tp->reqs[i];
         buf_t what, problem, rep;
@@ -1988,7 +2050,7 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
             continue;
         }
         ui_info("[requirement %s: %s]", q->id, q->text);
-        req_brief(&what, q);
+        req_brief(a, &what, q);
         step_begin(a, s, clear, what.p, NULL, user);
         user = NULL;
         clear = !keep;
@@ -2025,7 +2087,22 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
                 return rc;
             }
             buf_reset(&problem);
-            if (rc == 0) {
+            if (rc == 1 && a->tp->selftest[0]) { /* the self-test decides, not the model */
+                buf_t out;
+                buf_init(&out);
+                if (run_selftest(a, &out) == 0 &&
+                    tplan_selftest_req(buf_str(&out), q->id) <= 0) {
+                    buf_printf(&problem, "the self-test `%s` still does not report \"%s PASS\". "
+                                         "Its output:\n%s", a->tp->selftest, q->id,
+                               out.len ? buf_str(&out) : "(no output)");
+                    tplan_verify_req(a->tp, q->id, "failed", "the self-test does not report "
+                                     "PASS", err, sizeof err);
+                }
+                buf_free(&out);
+            }
+            if (problem.len) {
+                /* reported above */
+            } else if (rc == 0) {
                 tplan_verify_req(a->tp, q->id, "failed", rep.p, err, sizeof err);
                 buf_puts(&problem, "you answered that it is not met");
             } else if (tplan_verify_req(a->tp, q->id, "verified", rep.p, err, sizeof err) != 0) {
@@ -2090,7 +2167,7 @@ static int exec_verify(agent_t *a, step_t *s, int clear, const char *user)
 static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
 {
     const phase_t *ph = tplan_step_phase(a->tp, s);
-    int has_check = s->check && *s->check, attempts = 0, tries = 0, rc = EX_OK;
+    int has_check = s->check && *s->check, attempts = 0, tries = 0, rc = EX_OK, looks = 0;
     int ran_check = 0;
     char err[1200];
     buf_t what, extra, problem;
@@ -2162,7 +2239,43 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
         /* 1. a command decides, not the model: the plan's (build/test command of the
            stage) or the one the model gave with step_done */
         ran_check = 0;
-        if (has_check || (a->step_check && *a->step_check)) {
+        if (tplan_is_selftest_step(a->tp, s)) {
+            /* the command given with the report becomes the plan's self-test; it must not
+               pass yet - a self-test that passes without the feature tests nothing */
+            const char *cmd = a->step_check && *a->step_check ? a->step_check
+                              : has_check ? s->check : "";
+            if (!*cmd) {
+                buf_puts(&problem, "give the command that starts the product in self-test mode "
+                                   "as step_done 'check' (one shell command, e.g. \"sh "
+                                   "selftest.sh\") - tinycode runs it itself");
+            } else if (strlen(cmd) >= sizeof a->tp->selftest) {
+                buf_puts(&problem, "the self-test command is too long: put it into the script "
+                                   "selftest.sh and give \"sh selftest.sh\" as 'check'");
+            } else {
+                buf_t out;
+                int r;
+                buf_init(&out);
+                ran_check = 1;
+                r = run_check(a, cmd, &out);
+                if (r < 0) {
+                    buf_free(&out);
+                    buf_free(&rep);
+                    snprintf(a->pause_why, sizeof a->pause_why,
+                             "the self-test command was not allowed");
+                    rc = EX_PAUSE;
+                    break;
+                }
+                if (tplan_selftest_eval(a->tp, buf_str(&out), NULL, NULL) == 0)
+                    buf_printf(&problem, "the self-test `%s` already reports PASS for every "
+                                         "requirement, although the feature is not written yet. "
+                                         "A self-test that passes without the product tests "
+                                         "nothing: make it start the real product and check what "
+                                         "the product does", cmd);
+                else
+                    tc_strlcpy(a->tp->selftest, cmd, sizeof a->tp->selftest);
+                buf_free(&out);
+            }
+        } else if (has_check || (a->step_check && *a->step_check)) {
             const char *cmd = has_check ? s->check : a->step_check;
             buf_t out;
             int r;
@@ -2183,6 +2296,47 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                                      "command itself is wrong, call step_done again with a "
                                      "command that really proves the step.", cmd, buf_str(&out));
             buf_free(&out);
+        }
+        if (!problem.len && a->tp->selftest[0] && s->stage[0] && strstr(s->stage, "test") &&
+            tplan_selftest_eval(a->tp, "", s->covers, NULL) > 0) {
+            /* the test stage of an iteration: the product's self-test must report PASS for
+               the requirements of the iteration */
+            buf_t out, bad;
+            time_t t0 = time(NULL);
+            int r;
+            buf_init(&out);
+            buf_init(&bad);
+            ran_check = 1;
+            r = run_check(a, a->tp->selftest, &out);
+            if (r < 0) {
+                buf_free(&out);
+                buf_free(&bad);
+                buf_free(&rep);
+                snprintf(a->pause_why, sizeof a->pause_why,
+                         "the self-test command was not allowed");
+                rc = EX_PAUSE;
+                break;
+            }
+            if (tplan_selftest_eval(a->tp, buf_str(&out), s->covers, &bad) > 0)
+                buf_printf(&problem, "the self-test `%s` does not report PASS for: %s. Its "
+                                     "output:\n%s\nFix the product until these requirements "
+                                     "report PASS. If the self-test has no check for one of "
+                                     "them, add it; if one of its checks is wrong, say why and "
+                                     "fix that check only", a->tp->selftest, buf_str(&bad),
+                           out.len ? buf_str(&out) : "(no output)");
+            else if (a->cfg->plan_look && looks < 2 && selftest_shot(t0) &&
+                     !looked_at_shot(s) && ++looks)
+                /* what the user sees: only eyes can tell, so the model has to look. Asking
+                   for that is not a failed report (no attempt is counted), and a model that
+                   does not look after two requests is let through. */
+                attempts--, buf_printf(&problem, "the self-test passes and saved a picture of the product's "
+                                     "screen: selftest.png. Look at it now (read_file "
+                                     "selftest.png). Does it show what the requirements %s "
+                                     "describe? Is anything blank, cut off, overlapping or "
+                                     "unreadable? If something is wrong, fix the product. Then "
+                                     "report what the picture shows", s->covers);
+            buf_free(&out);
+            buf_free(&bad);
         }
         if (!problem.len && !ran_check) { /* 2. no machine check: the model's own verdict */
             char ask[1200];

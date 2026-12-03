@@ -1617,13 +1617,16 @@ static void test_sdlc(void)
         "{\"phase\":\"docs\",\"title\":\"readme\",\"done_when\":\"README.md\"}]";
     char txt[4000];
 
-    CHECK(np == 7 && ns == 4);
+    CHECK(np == 8 && ns == 4);
     CHECK_STR(ph[1].doc, "analysis");
     CHECK_STR(ph[1].sections, "Current state; Relevant files; Constraints and risks");
     CHECK(strstr(ph[1].desc, "(doc") == NULL && !ph[1].review);
     CHECK_STR(ph[2].doc, "design");
-    CHECK(ph[3].iterative && ph[4].verify && ph[5].optional && ph[6].optional);
-    CHECK_STR(ph[3].key, "iterations");
+    CHECK_STR(ph[2].sections, "Structure; Files; Interfaces; Requirements coverage; Self-test");
+    CHECK(strstr(ph[2].desc, "Scenario") != NULL && strstr(ph[2].desc, "(doc") == NULL);
+    CHECK(ph[3].selftest && !ph[3].optional && !strcmp(ph[3].key, "selftest"));
+    CHECK(ph[4].iterative && ph[5].verify && ph[6].optional && ph[7].optional);
+    CHECK_STR(ph[4].key, "iterations");
     CHECK_STR(sg[0].key, "implement");
     CHECK(sg[1].run && sg[2].run && sg[3].readcode && !sg[0].run);
 
@@ -1664,16 +1667,18 @@ static void test_sdlc(void)
     in = J(txt);
     CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
     json_free(in);
-    CHECK(tp->n == 3 + 8 + 1 + 1); /* prep + 2x4 stages + verify + docs */
+    CHECK(tp->n == 3 + 1 + 8 + 1 + 1); /* prep + self-test + 2x4 stages + verify + docs */
+    CHECK_STR(tp->steps[3].title, "Write the self-test");
+    CHECK(tplan_is_selftest_step(tp, &tp->steps[3]) && !tplan_is_selftest_step(tp, &tp->steps[4]));
     CHECK(tp->nreq == 2 && tp->niters == 2);
-    CHECK_STR(tp->steps[3].title, "Implement: Basic ops");
-    CHECK_STR(tp->steps[3].detail, "calc.c");
-    CHECK(tp->steps[3].iter == 1 && !strcmp(tp->steps[3].covers, "R1"));
-    CHECK_STR(tp->steps[5].stage, "test");
-    CHECK(strstr(tp->steps[5].done_when, "tests pass: make test") != NULL);
-    CHECK_STR(tp->steps[7].title, "Implement: Errors");
-    CHECK_STR(tp->steps[11].phase, "verification");
-    CHECK_STR(tp->steps[12].title, "readme");
+    CHECK_STR(tp->steps[4].title, "Implement: Basic ops");
+    CHECK_STR(tp->steps[4].detail, "calc.c");
+    CHECK(tp->steps[4].iter == 1 && !strcmp(tp->steps[4].covers, "R1"));
+    CHECK_STR(tp->steps[6].stage, "test");
+    CHECK(strstr(tp->steps[6].done_when, "tests pass: make test") != NULL);
+    CHECK_STR(tp->steps[8].title, "Implement: Errors");
+    CHECK_STR(tp->steps[12].phase, "verification");
+    CHECK_STR(tp->steps[13].title, "readme");
 
     /* rendering */
     buf_init(&b);
@@ -1712,22 +1717,35 @@ static void test_sdlc(void)
     }
     CHECK(tplan_update(tp, 3, "done", "files decided", err, sizeof err) == 0);
     CHECK(tplan_update(tp, 4, "in_progress", NULL, err, sizeof err) == 0);
+    buf_init(&b);
+    tplan_render_prompt(tp, &b);
+    CHECK(strstr(b.p, "Self-test step.") != NULL && strstr(b.p, "Lines expected: R1, R2.") != NULL);
+    CHECK(strstr(b.p, "check \"sh selftest.sh\"") != NULL);
+    buf_free(&b);
+    CHECK(tplan_update(tp, 4, "done", "selftest.sh written, it fails", err, sizeof err) == 0);
+    tc_strlcpy(tp->selftest, "sh selftest.sh", sizeof tp->selftest);
+    CHECK(tplan_update(tp, 5, "in_progress", NULL, err, sizeof err) == 0);
     tplan_log(tp, "wrote calc.c");
     tplan_log(tp, "wrote Makefile");
-    CHECK(tplan_update(tp, 4, "done", "written", err, sizeof err) == 0);
-    CHECK(tplan_update(tp, 5, "in_progress", NULL, err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 5, "done", "written", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 6, "in_progress", NULL, err, sizeof err) == 0);
     tplan_log(tp, "ran `make` -> exit 2");
-    CHECK(tplan_update(tp, 5, "done", "built", err, sizeof err) != 0);
+    CHECK(tplan_update(tp, 6, "done", "built", err, sizeof err) != 0);
     CHECK(strstr(err, "needs a successful command") != NULL);
     tplan_log(tp, "ran `make` -> exit 0");
-    CHECK(tplan_update(tp, 5, "done", "built", err, sizeof err) == 0);
-    CHECK(tplan_update(tp, 6, "in_progress", NULL, err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 6, "done", "built", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 7, "in_progress", NULL, err, sizeof err) == 0);
+    buf_init(&b);
+    tplan_render_prompt(tp, &b);
+    CHECK(strstr(b.p, "tinycode runs the self-test `sh selftest.sh`: it must report PASS for R1.") != NULL);
+    CHECK(strstr(b.p, "Self-test of the product: `sh selftest.sh`") != NULL);
+    buf_free(&b);
     tplan_log(tp, "wrote test.sh");
     tplan_log(tp, "ran `make test` -> exit 0");
-    CHECK(tplan_update(tp, 6, "done", "tests pass", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 7, "done", "tests pass", err, sizeof err) == 0);
 
     /* review: must read every changed file, rerun after own edits */
-    CHECK(tplan_update(tp, 7, "in_progress", NULL, err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 8, "in_progress", NULL, err, sizeof err) == 0);
     buf_init(&b);
     tplan_render_prompt(tp, &b);
     CHECK(strstr(b.p, "Files changed in this iteration (read every one of them): calc.c Makefile test.sh") != NULL);
@@ -1735,15 +1753,15 @@ static void test_sdlc(void)
     CHECK(strstr(b.p, "R1: add (acceptance: ./c 2 + 3 prints 5)") != NULL);
     buf_free(&b);
     tplan_log(tp, "read calc.c");
-    CHECK(tplan_update(tp, 7, "done", "looks fine", err, sizeof err) != 0);
+    CHECK(tplan_update(tp, 8, "done", "looks fine", err, sizeof err) != 0);
     CHECK(strstr(err, "Makefile test.sh") != NULL);
     tplan_log(tp, "read Makefile");
     tplan_log(tp, "read test.sh");
     tplan_log(tp, "edited calc.c");
-    CHECK(tplan_update(tp, 7, "done", "fixed a bug", err, sizeof err) != 0);
+    CHECK(tplan_update(tp, 8, "done", "fixed a bug", err, sizeof err) != 0);
     CHECK(strstr(err, "Rebuild and rerun") != NULL);
     tplan_log(tp, "ran `make test` -> exit 0");
-    CHECK(tplan_update(tp, 7, "done", "fixed overflow, tests pass", err, sizeof err) == 0);
+    CHECK(tplan_update(tp, 8, "done", "fixed overflow, tests pass", err, sizeof err) == 0);
 
     /* revise the remaining iteration */
     in = J("{\"iterations\":[{\"title\":\"Errors v2\",\"covers\":[\"R2\"],\"test\":\"make test\"}]}");
@@ -1783,10 +1801,94 @@ static void test_sdlc(void)
     t2 = tplan_from_json(j, err, sizeof err);
     CHECK(t2 && t2->nreq == 2 && t2->niters == 3 && t2->nstages == 4);
     CHECK(t2 && t2->reqs[0].status == REQ_VERIFIED && !strcmp(t2->reqs[1].evidence, "out of scope today"));
-    CHECK(t2 && t2->stages[3].readcode && t2->phases[3].iterative && t2->phases[4].verify);
-    CHECK(t2 && t2->steps[3].iter == 1 && !strcmp(t2->steps[3].stage, "implement"));
+    CHECK(t2 && t2->stages[3].readcode && t2->phases[4].iterative && t2->phases[5].verify);
+    CHECK(t2 && t2->phases[3].selftest && !strcmp(t2->selftest, "sh selftest.sh"));
+    CHECK(t2 && t2->steps[4].iter == 1 && !strcmp(t2->steps[4].stage, "implement"));
     json_free(j);
     tplan_free(t2);
+    tplan_free(tp);
+}
+
+static void test_selftest(void)
+{
+    phase_t ph[TPLAN_MAX_PHASES], sg[TPLAN_MAX_STAGES];
+    int np = tplan_parse_phases(tplan_default_template(), ph, TPLAN_MAX_PHASES);
+    int ns = tplan_parse_stages(tplan_default_template(), sg, TPLAN_MAX_STAGES);
+    char err[1024], txt[3000];
+    tplan_t *tp;
+    json_value *in;
+    buf_t b;
+    const char *prep =
+        "\"steps\":[{\"phase\":\"environment\",\"title\":\"env\",\"done_when\":\"ok\"},"
+        "{\"phase\":\"analysis\",\"title\":\"ana\",\"done_when\":\"read\"},"
+        "{\"phase\":\"design\",\"title\":\"des\",\"done_when\":\"decided\"}]";
+
+    /* what the output says about one requirement */
+    CHECK(tplan_selftest_req("R1 PASS\nR2 FAIL: score is 0\n", "R1") == 1);
+    CHECK(tplan_selftest_req("R1 PASS\nR2 FAIL: score is 0\n", "R2") == -1);
+    CHECK(tplan_selftest_req("R1 PASS\nR2 FAIL: score is 0\n", "R3") == 0);
+    CHECK(tplan_selftest_req("<title>R1 PASS | R10 FAIL: x</title>", "R1") == 1);
+    CHECK(tplan_selftest_req("<title>R1 PASS | R10 FAIL: x</title>", "R10") == -1);
+    CHECK(tplan_selftest_req("R10 PASS", "R1") == 0);       /* another id */
+    CHECK(tplan_selftest_req("XR1 PASS", "R1") == 0);
+    CHECK(tplan_selftest_req("R1: PASS", "R1") == 1);
+    CHECK(tplan_selftest_req("R1 PASSED", "R1") == 0);      /* the word itself */
+    CHECK(tplan_selftest_req("R1 PASS\nR1 FAIL: later", "R1") == -1); /* any FAIL wins */
+    CHECK(tplan_selftest_req("check R1 in the code", "R1") == 0);
+    CHECK(tplan_selftest_req("", "R1") == 0);
+
+    tp = tplan_new();
+    tplan_set_stages(tp, sg, ns);
+    snprintf(txt, sizeof txt, "{\"title\":\"G\",\"requirements\":["
+             "{\"id\":\"R1\",\"text\":\"moves\",\"acceptance\":\"left key moves the piece\"},"
+             "{\"id\":\"R2\",\"text\":\"clears\",\"acceptance\":\"a full row disappears\"},"
+             "{\"id\":\"R3\",\"text\":\"looks good\",\"acceptance\":\"nice colours\",\"manual\":true}],"
+             "%s,\"iterations\":[{\"title\":\"Game\",\"covers\":[\"R1\",\"R2\",\"R3\"]}]}", prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
+    json_free(in);
+    CHECK(tplan_selftest_reqs(tp) == 2); /* the manual one is the user's */
+    CHECK_STR(tp->steps[3].phase, "selftest");
+
+    buf_init(&b);
+    CHECK(tplan_selftest_eval(tp, "", NULL, &b) == 2);
+    CHECK_STR(b.p, "R1 (no line), R2 (no line)");
+    buf_reset(&b);
+    CHECK(tplan_selftest_eval(tp, "R1 PASS\nR2 FAIL: row stays", NULL, &b) == 1);
+    CHECK_STR(b.p, "R2 (FAIL)");
+    CHECK(tplan_selftest_eval(tp, "R1 PASS\nR2 FAIL: row stays", "R1", NULL) == 0);
+    CHECK(tplan_selftest_eval(tp, "R1 PASS\nR2 FAIL: row stays", "R2,R3", NULL) == 1);
+    CHECK(tplan_selftest_eval(tp, "R1 PASS | R2 PASS", NULL, NULL) == 0);
+    CHECK(tplan_selftest_eval(tp, "R1 PASS | R2 PASS", "R3", NULL) == 0); /* manual only */
+    buf_reset(&b);
+    tplan_render_prompt(tp, &b);
+    CHECK(strstr(b.p, "Self-test step.") == NULL); /* not the current step yet */
+    buf_free(&b);
+
+    /* a step in the generated phase is refused */
+    snprintf(txt, sizeof txt, "{\"title\":\"G\",\"requirements\":[{\"id\":\"R1\",\"text\":\"a\","
+             "\"acceptance\":\"b\"}],\"steps\":[{\"phase\":\"environment\",\"title\":\"e\","
+             "\"done_when\":\"d\"},{\"phase\":\"analysis\",\"title\":\"a\",\"done_when\":\"d\"},"
+             "{\"phase\":\"design\",\"title\":\"d\",\"done_when\":\"d\"},{\"phase\":\"selftest\","
+             "\"title\":\"mine\",\"done_when\":\"d\"}],\"iterations\":[{\"title\":\"x\","
+             "\"covers\":[\"R1\"]}]}");
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) != 0);
+    CHECK(strstr(err, "generates itself") != NULL);
+    json_free(in);
+
+    /* only manual requirements: nothing the product could report, no self-test step */
+    snprintf(txt, sizeof txt, "{\"title\":\"G\",\"requirements\":[{\"id\":\"R1\",\"text\":\"looks "
+             "good\",\"acceptance\":\"nice\",\"manual\":true}],%s,\"iterations\":[{\"title\":\"x\","
+             "\"covers\":[\"R1\"]}]}", prep);
+    in = J(txt);
+    CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
+    json_free(in);
+    CHECK(tp->n == 3 + 4 + 1 && strcmp(tp->steps[3].phase, "selftest") != 0);
+
+    /* the template explains it */
+    CHECK(strstr(tplan_default_template(), "R1 PASS") != NULL);
+    CHECK(strstr(tplan_default_template(), "Reading the source is not a test") != NULL);
     tplan_free(tp);
 }
 
@@ -2792,6 +2894,7 @@ int main(void)
     test_images();
     test_taskplan();
     test_sdlc();
+    test_selftest();
     test_web_helpers();
     test_plan_types();
     test_inflate();
