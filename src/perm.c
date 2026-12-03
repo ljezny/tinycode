@@ -113,17 +113,248 @@ int perm_path_inside(const char *root, const char *path)
     return strncmp(np, root, n) == 0 && (np[n] == '/' || np[n] == 0);
 }
 
-static int has_word(const char *cmd, const char *w)
+/* quotes: a quote also bounds the word, as in sh -c "rm x" */
+static int has_word(const char *cmd, const char *w, int quotes)
 {
     size_t n = strlen(w);
     const char *p = cmd;
     while ((p = strstr(p, w)) != NULL) {
         int before = p == cmd || strchr(" \t;|&(`\n", p[-1]) != NULL;
         int after = !p[n] || strchr(" \t;|&)`\n", p[n]) != NULL;
+        if (quotes && p != cmd && (p[-1] == '"' || p[-1] == '\'')) before = 1;
+        if (quotes && (p[n] == '"' || p[n] == '\'')) after = 1;
         if (before && after) return 1;
         p += n;
     }
     return 0;
+}
+
+/* ---- program text inside a command that is not shell words ---- */
+
+/* a word that runs its input or arguments as shell commands */
+static int is_shell_word(const char *w)
+{
+    static const char *const SH[] = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh",
+        "eval", "source", ".", "xargs", NULL};
+    const char *b = strrchr(w, '/');
+    int i;
+    b = b ? b + 1 : w;
+    for (i = 0; SH[i]; i++)
+        if (!strcmp(b, SH[i])) return 1;
+    return 0;
+}
+
+/* the letter of the "inline code" option of a known interpreter, or 0 */
+static int interp_flag(const char *w)
+{
+    const char *b = strrchr(w, '/');
+    b = b ? b + 1 : w;
+    if (!strncmp(b, "python", 6)) {
+        for (b += 6; *b; b++)
+            if (!strchr("0123456789.", *b)) return 0;
+        return 'c';
+    }
+    if (!strcmp(b, "node") || !strcmp(b, "nodejs") || !strcmp(b, "perl") || !strcmp(b, "ruby"))
+        return 'e';
+    return 0;
+}
+
+/* words that may stand in front of the command name: VAR=value and keywords */
+static int is_prefix_word(const char *w)
+{
+    static const char *const KW[] = {"then", "do", "else", "elif", "if", "while", "until", "!",
+        "{", "time", NULL};
+    int i;
+    for (i = 0; KW[i]; i++)
+        if (!strcmp(w, KW[i])) return 1;
+    if (w[0] != '_' && !(w[0] >= 'a' && w[0] <= 'z') && !(w[0] >= 'A' && w[0] <= 'Z')) return 0;
+    for (i = 1; w[i] && w[i] != '='; i++)
+        if (w[i] != '_' && !(w[i] >= 'a' && w[i] <= 'z') && !(w[i] >= 'A' && w[i] <= 'Z') &&
+            !(w[i] >= '0' && w[i] <= '9')) return 0;
+    return w[i] == '=';
+}
+
+/* Copy of cmd for the path scan: heredoc bodies and the inline code of python -c, node -e,
+   perl -e and ruby -e are blanked, because they are program text, not shell words. Strict on
+   purpose: nothing is blanked when a shell (sh, bash, eval, xargs ...) appears anywhere in
+   the command, a body or code with $( ) or backticks stays, and the lexer stops at shell
+   syntax it does not follow (${ }, $' ', (( )), backticks, $( ) inside double quotes) -
+   everything from there on is scanned as before. NULL when out of memory. */
+static char *bash_scan_copy(const char *cmd)
+{
+    static const char BRK[] = " \t\n;|&()<>";
+    struct { size_t a, b; } rg[16];
+    struct { char d[64]; size_t n; int strip, quoted; } hd[8];
+    char w[256];
+    size_t len = strlen(cmd), i = 0, j, wn = 0, ws = 0;
+    int nrg = 0, nhd = 0, k;
+    int inword = 0, cmdpos = 1, flag = 0, want = 0, redir = 0, shell = 0, giveup = 0;
+    char *out = malloc(len + 1);
+    if (!out) return NULL;
+    memcpy(out, cmd, len + 1);
+    while (!giveup) {
+        char c = cmd[i];
+        if (!c || strchr(BRK, c)) {
+            if (inword) { /* a word ends here */
+                w[wn] = 0;
+                inword = 0;
+                if (want) { /* the code after python -c / node -e */
+                    if (nrg < 16) {
+                        rg[nrg].a = ws;
+                        rg[nrg++].b = i;
+                    }
+                    want = flag = 0;
+                } else {
+                    if (is_shell_word(w)) shell = 1;
+                    if (redir) redir = 0; /* redirect target: a plain path */
+                    else if (cmdpos) {
+                        if (!is_prefix_word(w)) {
+                            flag = interp_flag(w);
+                            cmdpos = 0;
+                        }
+                    } else if (flag) {
+                        if (w[0] == '-' && w[1] == flag && !w[2]) want = 1;
+                        else if (w[0] != '-') flag = 0; /* a script: the rest are its args */
+                    }
+                }
+            }
+            if (!c) break;
+            if (c == '<' && cmd[i + 1] == '<' && cmd[i + 2] != '<') { /* heredoc */
+                if (nhd >= 8) { giveup = 1; break; }
+                hd[nhd].n = 0;
+                hd[nhd].strip = hd[nhd].quoted = 0;
+                j = i + 2;
+                if (cmd[j] == '-') {
+                    hd[nhd].strip = 1;
+                    j++;
+                }
+                while (cmd[j] == ' ' || cmd[j] == '\t') j++;
+                while (cmd[j] && !strchr(BRK, cmd[j]) && !giveup) {
+                    char q = 0;
+                    if (cmd[j] == '\'' || cmd[j] == '"') q = cmd[j++];
+                    else if (cmd[j] == '\\') j++;
+                    else if (cmd[j] == '$' || cmd[j] == '`') giveup = 1;
+                    if (q || cmd[j - 1] == '\\') hd[nhd].quoted = 1;
+                    do { /* one character, or all up to the closing quote */
+                        if (q && cmd[j] == q) break;
+                        if (!cmd[j] || hd[nhd].n >= sizeof hd[nhd].d - 1) {
+                            giveup = 1;
+                            break;
+                        }
+                        hd[nhd].d[hd[nhd].n++] = cmd[j++];
+                    } while (q);
+                    if (q && !giveup) j++;
+                }
+                if (giveup || !hd[nhd].n) { giveup = 1; break; }
+                nhd++;
+                flag = want = 0;
+                i = j;
+                continue;
+            }
+            if (c == '<' || c == '>') { /* redirect: the next word is its target */
+                i++;
+                while (cmd[i] == '<' || cmd[i] == '>' || cmd[i] == '&' || cmd[i] == '|') i++;
+                redir = 1;
+                flag = want = 0;
+                continue;
+            }
+            if (c == '(' && cmd[i + 1] == '(') { giveup = 1; break; }
+            if (c == '\n' && nhd) { /* the heredoc bodies start on the next line */
+                size_t pos = i + 1;
+                for (k = 0; k < nhd; k++) {
+                    size_t ls = pos, le = pos;
+                    int found = 0, sub = 0;
+                    for (;;) {
+                        const char *t = cmd + ls;
+                        le = ls;
+                        while (cmd[le] && cmd[le] != '\n') le++;
+                        if (hd[k].strip)
+                            while (*t == '\t') t++;
+                        if ((size_t)(cmd + le - t) == hd[k].n && !memcmp(t, hd[k].d, hd[k].n)) {
+                            found = 1;
+                            break;
+                        }
+                        if (!cmd[le]) break;
+                        ls = le + 1;
+                    }
+                    if (!found) { giveup = 1; break; } /* no terminator: scan it all */
+                    if (!hd[k].quoted) /* the shell expands $( ) and ` ` in the body */
+                        for (j = pos; j < ls; j++)
+                            if (cmd[j] == '`' || (cmd[j] == '$' && cmd[j + 1] == '(')) sub = 1;
+                    if (!sub && nrg < 16) {
+                        rg[nrg].a = pos;
+                        rg[nrg++].b = ls;
+                    }
+                    pos = cmd[le] ? le + 1 : le;
+                }
+                if (giveup) break;
+                nhd = 0;
+                i = pos;
+                cmdpos = 1;
+                flag = want = redir = 0;
+                continue;
+            }
+            if (c != ' ' && c != '\t') {
+                cmdpos = 1;
+                flag = want = redir = 0;
+            }
+            i++;
+            continue;
+        }
+        if (c == '#' && !inword) { /* comment */
+            while (cmd[i] && cmd[i] != '\n') i++;
+            continue;
+        }
+        if (c == '`' || (c == '$' && (cmd[i + 1] == '\'' || cmd[i + 1] == '{'))) {
+            giveup = 1;
+            break;
+        }
+        if (!inword) {
+            inword = 1;
+            ws = i;
+            wn = 0;
+        }
+        if (c == '\\') {
+            if (cmd[i + 1] && wn < sizeof w - 1) w[wn++] = cmd[i + 1];
+            i += cmd[i + 1] ? 2 : 1;
+        } else if (c == '\'') {
+            for (j = i + 1; cmd[j] && cmd[j] != '\''; j++)
+                if (wn < sizeof w - 1) w[wn++] = cmd[j];
+            if (!cmd[j]) giveup = 1;
+            i = j + 1;
+        } else if (c == '"') {
+            for (j = i + 1; cmd[j] && cmd[j] != '"' && !giveup; j++) {
+                if (cmd[j] == '\\' && cmd[j + 1]) j++;
+                else if (cmd[j] == '`' || (cmd[j] == '$' && strchr("({'", cmd[j + 1])))
+                    giveup = 1;
+                if (wn < sizeof w - 1) w[wn++] = cmd[j];
+            }
+            if (!cmd[j]) giveup = 1;
+            i = j + 1;
+        } else {
+            if (wn < sizeof w - 1) w[wn++] = c;
+            i++;
+        }
+    }
+    if (giveup) { /* the rest was not followed: a shell anywhere in it counts */
+        const char *p = cmd + (inword ? ws : i < len ? i : len);
+        static const char DELIM[] = " \t\n;|&()<>`\"'/$={}\\";
+        while (*p) {
+            wn = 0;
+            while (*p && strchr(DELIM, *p)) p++;
+            while (*p && !strchr(DELIM, *p)) {
+                if (wn < sizeof w - 1) w[wn++] = *p;
+                p++;
+            }
+            w[wn] = 0;
+            if (wn && is_shell_word(w)) shell = 1;
+        }
+    }
+    if (!shell)
+        for (k = 0; k < nrg; k++)
+            for (j = rg[k].a; j < rg[k].b; j++)
+                if (out[j] != '\n') out[j] = ' ';
+    return out;
 }
 
 int perm_bash_inside(const char *root, const char *cmd, char *why, unsigned long whylen)
@@ -141,10 +372,11 @@ int perm_bash_inside(const char *root, const char *cmd, char *why, unsigned long
         "chmod", "install", "tee", "rsync", "dd", "truncate", "unzip", "patch", "sed -i",
         "git clone", "make install", NULL};
     char tok[4096];
-    const char *p = cmd;
+    char *scan;
+    const char *p;
     int i, writes = 0;
     for (i = 0; RISKY[i]; i++)
-        if (has_word(cmd, RISKY[i])) {
+        if (has_word(cmd, RISKY[i], 0)) {
             snprintf(why, whylen, "'%s' is outside the workspace rules", RISKY[i]);
             return 0;
         }
@@ -158,8 +390,11 @@ int perm_bash_inside(const char *root, const char *cmd, char *why, unsigned long
         return 0;
     }
     for (i = 0; WRITERS[i]; i++)
-        if (has_word(cmd, WRITERS[i])) writes = 1;
-    /* every path-like token must stay inside the workspace (system dirs may be read) */
+        if (has_word(cmd, WRITERS[i], 1)) writes = 1;
+    /* every path-like token must stay inside the workspace (system dirs may be read);
+       heredoc bodies and inline interpreter code are not shell words */
+    scan = bash_scan_copy(cmd);
+    p = scan ? scan : cmd;
     while (*p) {
         size_t n = 0;
         int redirect = 0;
@@ -188,11 +423,13 @@ int perm_bash_inside(const char *root, const char *cmd, char *why, unsigned long
                 if (!ok && redirect && !strncmp(t, "/dev/", 5)) ok = 1;
                 if (!ok) {
                     snprintf(why, whylen, "touches %s outside the workspace", t);
+                    free(scan);
                     return 0;
                 }
             }
         }
     }
+    free(scan);
     return 1;
 }
 

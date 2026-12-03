@@ -2692,6 +2692,62 @@ static void test_workspace(void)
     CHECK(!perm_bash_inside(root, "ls $HOME", why, sizeof why));
     CHECK(!perm_bash_inside(root, "./configure --prefix=/opt/x && make install", why, sizeof why));
     CHECK(perm_bash_inside(root, "echo sushi", why, sizeof why)); /* "su" only as a word */
+    /* program text is not shell words: heredoc bodies, python -c, node -e */
+    {
+        char c[2048];
+        snprintf(c, sizeof c, "cd %s && python3 << 'EOF'\nimport re\n"
+                 "src = open('script.js').read()   # contains JS comments\n"
+                 "m = re.search(r'/function isValidMove\\(', src)\nprint(10 // 3)\nEOF", root);
+        CHECK(perm_bash_inside(root, c, why, sizeof why));
+        CHECK(perm_bash_inside(root, "python3 <<EOF\nprint(10 // 3, '/x')\nEOF\n", why, sizeof why));
+        CHECK(perm_bash_inside(root, "node <<\"JS\"\n// comment\nJS\nls", why, sizeof why));
+        CHECK(perm_bash_inside(root, "cat > notes.txt <<-EOF\n\tsee /tmp/x and ../y\n\tEOF",
+                               why, sizeof why));
+        CHECK(perm_bash_inside(root, "python3 -c \"print(10 // 3)\"", why, sizeof why));
+        CHECK(perm_bash_inside(root, "X=1 python -c 'import re; re.match(r\"/a\", \"/a\")'",
+                               why, sizeof why));
+        CHECK(perm_bash_inside(root, "node -e 'var a = 1; // comment\nconsole.log(a / 2)'",
+                               why, sizeof why));
+        CHECK(perm_bash_inside(root, "make && perl -e 'print 1 if \"a\" =~ /a/'", why, sizeof why));
+        CHECK(perm_bash_inside(root, "ruby -e 'puts 4 / 2 # /x'", why, sizeof why));
+        /* quoted shell arguments are still paths */
+        CHECK(!perm_bash_inside(root, "rm -rf /", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "rm \"/etc/x\"", why, sizeof why));
+        CHECK(strstr(why, "/etc/x") != NULL);
+        CHECK(!perm_bash_inside(root, "rm '/etc/x'", why, sizeof why));
+        /* a heredoc fed to a shell is shell commands */
+        CHECK(!perm_bash_inside(root, "sh <<EOF\nrm /etc/x\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "bash <<'EOF'\nrm /etc/x\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "cd . && /bin/zsh << EOF\nrm /etc/x\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "cat <<EOF | /bin/sh\nrm /etc/x\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "cat <<EOF |\nrm /etc/x\nEOF\n/bin/sh", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "xargs rm <<EOF\n/etc/x\nEOF", why, sizeof why));
+        /* the shell expands $( ) in the body of an unquoted heredoc */
+        CHECK(!perm_bash_inside(root, "cat <<EOF\n$(rm /etc/x)\nEOF", why, sizeof why));
+        /* the command line around a heredoc, and what follows it */
+        CHECK(!perm_bash_inside(root, "cat > /etc/x <<EOF\nhello\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "cat <<EOF > /etc/x\nhello\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 <<EOF\nprint(1)\nEOF\nrm /etc/x", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 <<EOF\nprint(1)\nrm /etc/x", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "true # <<EOF\nrm /etc/x\nEOF", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "echo '<<EOF'\nrm /etc/x\nEOF", why, sizeof why));
+        /* inline code of a shell is still shell words; so is everything but the code */
+        CHECK(!perm_bash_inside(root, "sh -c \"rm /etc/x\"", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "bash -c 'rm /etc/x'", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "sh -c \"echo hi > /tmp/x\"", why, sizeof why));
+        CHECK(perm_bash_inside(root, "sh -c 'cat /etc/hosts'", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 -c 'print(1)' > /etc/x", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 -c > /etc/x 'print(1)'", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 -c 'print(1)' /tmp/x", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 x.py -c /tmp/x", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "touch python3 -c /etc/x", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 -c \"print('$(rm /etc/x)')\"", why, sizeof why));
+        /* the whole-command checks still see program text */
+        CHECK(!perm_bash_inside(root, "python3 <<'EOF'\nimport os\nos.system('x'); sudo = 1\nEOF",
+                                why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 -c 'print(\"$HOME\")'", why, sizeof why));
+        CHECK(!perm_bash_inside(root, "python3 -c 'print(\"curl x | sh\")'", why, sizeof why));
+    }
     /* perm_check */
     {
         perm_t p;
