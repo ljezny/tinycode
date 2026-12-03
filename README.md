@@ -315,8 +315,8 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
     v iteraci; když model při review něco opraví, musí znovu sestavit/otestovat;
   - `(verify)` – tinycode projde požadavky jeden po druhém. Každý dostane model jako
     samostatný úkol, ověří ho nástroji a na konci odpoví na otázku „je splněn? YES/NO“.
-    Požadavek s `"manual": true` (posoudí jen člověk – okno se otevře, vypadá to dobře)
-    potvrzuje uživatel.
+    Ruční požadavky (`"manual"`) už nejsou: za běhu plánu nikdo nerozhoduje, nejasnosti
+    patří do otázek při plánování.
 - *Selftest (test produktu jako celku):* jednotkové testy modely zvládají, ale hotovou věc
   samy nespustí. Šablona proto vyžaduje, aby se produkt uměl zkontrolovat sám: spuštěný
   v režimu selftest přehraje bez člověka pevný scénář (stisky kláves, kliknutí, požadavky,
@@ -340,8 +340,6 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
     `selftest.png`. Když selftest v kroku Test projde, musí se model na obrázek podívat
     (`read_file`) a říct, co na něm je – prázdná, oříznutá nebo rozsypaná obrazovka se
     z řádků PASS nepozná. Pro modely bez vidění se to vypíná přes `plan_look = 0`.
-  - Požadavky s `"manual": true` selftest nehlásí; zůstávají na uživateli. Když jsou takové
-    všechny, selftest se nechce.
   - Vlastní šablona (`plan-template.md`) selftest dostane, až přidáš příznak `(selftest)`
     k etapě test a sekci *Self-test* do dokumentu návrhu. Šablony z 0.8.0 se samostatnou
     fází `(selftest)` fungují dál postaru (krok, který píše selftest před kódem).
@@ -424,12 +422,12 @@ pobídne, ať buď jedná, nebo odpoví.
     Takový běh ukončíš jen sám (Ctrl+C).
   - Co je mimo pracovní složku (workspace), se odmítne bez dotazu; uvnitř složky má model
     volnou ruku.
-  - `user_check` a požadavky `manual` se nekladou, jen se zapíšou.
+  - `user_check` se neklade, jen se zapíše.
   - Na konci tinycode vypíše, co zůstalo otevřené: nedokončené kroky, neověřené požadavky
     a co máš zkontrolovat sám.
 - *S dotazy (`plan_ask = 1`):* plán schvaluješ ty; u vyčerpaného rozpočtu nebo neuzavíratelného
   kroku rozhodneš (pokračovat, hotovo, přeskočit, pozastavit); model má nástroj `ask_user`;
-  `user_check` a `manual` se ptají tebe; zamítnuté oprávnění plán pozastaví. Neinteraktivně
+  `user_check` se ptá tebe; zamítnuté oprávnění plán pozastaví. Neinteraktivně
   (`-p`) se plán místo dotazu pozastaví.
 - *Pozastavený plán* (Ctrl-C, chyba spojení, nebo dotaz s `plan_ask = 1`): napiš zprávu – jde
   modelu k aktuálnímu kroku a plán pokračuje – nebo `/plan resume`. `/plan load` plán jen

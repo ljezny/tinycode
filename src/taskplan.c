@@ -29,8 +29,6 @@ static const char *DEFAULT_TEMPLATE =
     "create_plan \"commands\" ({\"build\": \"make\", \"test\": \"make test\"}): tinycode runs them\n"
     "itself to check the build and test steps. `(auto)`: tinycode runs that command first\n"
     "and calls you only when it fails.\n"
-    "A requirement only a person can judge (it looks right, the app window opens) gets\n"
-    "\"manual\": true - tinycode asks the user instead of you.\n"
     "Self-test: the finished product must be able to check itself as a whole. Started in\n"
     "self-test mode it runs a fixed scenario WITHOUT a person - it performs the actions a\n"
     "user would (input, key press, click, request, argument), looks at what happened and\n"
@@ -62,9 +60,7 @@ static const char *DEFAULT_TEMPLATE =
     "  output. (doc design: Structure; Files; Interfaces; Requirements coverage; Self-test)\n"
 
     "- iterations: Iterations - every iteration becomes 4 steps (implement, build, test,\n"
-    "  review), so keep them few: a small change (one or two files) is ONE iteration that\n"
-    "  covers all requirements. Split only larger work; each iteration ends in a working,\n"
-    "  tested and reviewed state. (iterative)\n"
+    "  review) and ends in a working, tested and reviewed state. (iterative)\n"
     "- verification: Verification - check every requirement against its acceptance\n"
     "  criterion. (verify) (tools: read, write, bash)\n"
     "- deployment?: Deployment - release build, installation or packaging, commit, or\n"
@@ -885,7 +881,7 @@ static int parse_reqs(tplan_t *tp, const json_value *arr, int required, char *er
         q->acceptance = trimdup(acc);
         q->evidence = xstrdup("");
         q->status = REQ_PENDING;
-        q->manual = json_get_bool(r, "manual", 0);
+        q->manual = 0; /* nobody decides while the plan runs: every requirement is checked */
         tp->nreq++;
     }
     return 0;
@@ -2454,7 +2450,7 @@ static void selftest_examples(buf_t *out)
     else
         buf_puts(out, "- web page: no headless browser was found on this machine - run the "
                       "page's script with a runner that is installed (see the environment "
-                      "step), or mark what cannot be checked \"manual\"\n");
+                      "step)\n");
     buf_puts(out,
         "- program or desktop app: ./app --selftest   (it runs the scenario, prints the lines "
         "and exits; an app with a window also saves that window as selftest.png before it "

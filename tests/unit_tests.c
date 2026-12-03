@@ -1478,7 +1478,7 @@ static void test_taskplan(void)
                "\"iterations\":[{\"title\":\"all\",\"covers\":[\"R1\",\"R2\"]}]}");
         CHECK(tplan_from_input(t8, in, ph, np, err, sizeof err) == 0);
         json_free(in);
-        CHECK(t8->reqs[1].manual && !t8->reqs[0].manual);
+        CHECK(!t8->reqs[1].manual && !t8->reqs[0].manual); /* new plans have none */
         CHECK(t8->steps[0].check && !strcmp(t8->steps[0].check, "cc --version"));
         for (i = 0; i < t8->n; i++) {
             const step_t *s = &t8->steps[i];
@@ -1496,7 +1496,7 @@ static void test_taskplan(void)
         CHECK(nbuild == 1 && ntest == 1);
         j = tplan_to_json(t8);
         t9 = tplan_from_json(j, err, sizeof err);
-        CHECK(t9 && t9->reqs[1].manual && t9->stages[1].autorun);
+        CHECK(t9 && t9->stages[1].autorun);
         CHECK(t9 && t9->steps[0].check && !strcmp(t9->steps[0].check, "cc --version"));
         json_free(j);
         buf_init(&b);
@@ -1863,6 +1863,8 @@ static void test_selftest(void)
     in = J(txt);
     CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
     json_free(in);
+    CHECK(tplan_selftest_reqs(tp) == 3); /* "manual" is not taken from the model any more */
+    tp->reqs[2].manual = 1;              /* a plan saved by an older version */
     CHECK(tplan_selftest_reqs(tp) == 2); /* the manual one is the user's */
     CHECK_STR(tp->steps[3].phase, "iterations");
     CHECK(tplan_selftest_stage(tp, &tp->steps[5]));
@@ -1913,6 +1915,8 @@ static void test_selftest(void)
     in = J(txt);
     CHECK(tplan_from_input(tp, in, ph, np, err, sizeof err) == 0);
     json_free(in);
+    CHECK(tplan_selftest_stage(tp, &tp->steps[5]));
+    tp->reqs[0].manual = 1;
     CHECK(tp->n == 3 + 4 + 1 && !tplan_selftest_stage(tp, &tp->steps[5]));
 
     /* the template explains it */
