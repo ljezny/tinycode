@@ -30,8 +30,10 @@ typedef struct {
     int autorun;         /* "(auto)" stage: tinycode runs the step's check command first and
                             calls the model only when it fails */
     int sources;         /* "(sources)" on a verify phase: evidence must cite a source */
-    int selftest;        /* "(selftest)": generated step that writes the product's self-test;
-                            its command is kept in the plan and run by tinycode */
+    int selftest;        /* "(selftest)" stage: the product's self-test is extended in the
+                            step and decides about it; its command is kept in the plan and
+                            run by tinycode. On a phase (older plans): a generated step that
+                            writes the self-test first */
     char doc[96];        /* "(doc analysis: A; B)": plans/<plan>.<doc>.md, or a path with
                             '/' relative to the working directory ({plan} = plan name) */
     char sections[200];  /* required "## " sections of that document, ';'-separated */
@@ -159,6 +161,10 @@ int tplan_selftest_req(const char *output, const char *id);
 int tplan_selftest_eval(const tplan_t *tp, const char *output, const char *covers, buf_t *bad);
 /* How many requirements the self-test has to report. */
 int tplan_selftest_reqs(const tplan_t *tp);
+/* The self-test decides about this step of an iteration (and is extended in it). */
+int tplan_selftest_stage(const tplan_t *tp, const step_t *s);
+/* Requirements of later iterations that report PASS already: ids to bad, returns how many. */
+int tplan_selftest_early(const tplan_t *tp, const step_t *s, const char *output, buf_t *bad);
 
 /* Phase (or iteration stage) definition of a step; NULL if unknown. */
 const phase_t *tplan_step_phase(const tplan_t *tp, const step_t *s);

@@ -38,8 +38,11 @@ static const char *DEFAULT_TEMPLATE =
     "REAL product through the same entry point a user starts, not copies of its functions.\n"
     "A product with something to look at (a page, a window) also saves a picture of its\n"
     "final screen as selftest.png; you look at it (read_file) to check what the user sees.\n"
-    "`(selftest)`: tinycode adds the step that writes the self-test BEFORE the feature code;\n"
-    "from then on tinycode runs the self-test itself after every iteration and at the end.\n"
+    "The self-test is written together with the product, never before it: `(selftest)` on\n"
+    "an iteration stage means that in this stage you add the self-test's checks for the\n"
+    "requirements of the iteration, and tinycode runs the self-test itself when you report\n"
+    "and again at the end. A requirement of an iteration that is not written yet must\n"
+    "not report PASS.\n"
     "\n"
     "## Phases\n"
     "- environment: Environment check - verify the tools the task needs (compiler, build\n"
@@ -57,8 +60,7 @@ static const char *DEFAULT_TEMPLATE =
     "  2. Scenario - for every requirement the user action the self-test performs and what\n"
     "  it must observe afterwards; 3. Report - how the PASS/FAIL lines get to the command's\n"
     "  output. (doc design: Structure; Files; Interfaces; Requirements coverage; Self-test)\n"
-    "- selftest: Self-test first - write the self-test from the design before the feature\n"
-    "  code. (selftest) (tools: read, write, bash)\n"
+
     "- iterations: Iterations - every iteration becomes 4 steps (implement, build, test,\n"
     "  review), so keep them few: a small change (one or two files) is ONE iteration that\n"
     "  covers all requirements. Split only larger work; each iteration ends in a working,\n"
@@ -77,7 +79,8 @@ static const char *DEFAULT_TEMPLATE =
     "- build: Build - build the program and fix all errors and warnings. (run) (auto)\n"
     "  (tools: read, write, bash)\n"
     "- test: Test - add or extend tests for the iteration's requirements and run them\n"
-    "  until they pass. (run) (tools: read, write, bash)\n"
+    "  until they pass. Then add the checks for these requirements to the product's\n"
+    "  self-test and run it. (run) (selftest) (tools: read, write, bash)\n"
     "- review: Code review - read the files changed in this iteration and check:\n"
     "  correctness against the requirements and acceptance criteria, edge cases and\n"
     "  error handling, readability and naming, duplication, leftover debug code, test\n"
@@ -1343,6 +1346,7 @@ json_value *tplan_to_json(const tplan_t *tp)
             if (tp->stages[i].run) json_set(o, "run", json_bool(1));
             if (tp->stages[i].autorun) json_set(o, "auto", json_bool(1));
             if (tp->stages[i].readcode) json_set(o, "readcode", json_bool(1));
+            if (tp->stages[i].selftest) json_set(o, "selftest", json_bool(1));
             if (tp->stages[i].tools[0]) json_set(o, "tools", json_string(tp->stages[i].tools));
             json_push(sa, o);
         }
@@ -1444,6 +1448,7 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         ph->run = json_get_bool(s, "run", 0);
         ph->autorun = json_get_bool(s, "auto", 0);
         ph->readcode = json_get_bool(s, "readcode", 0);
+        ph->selftest = json_get_bool(s, "selftest", 0);
         tc_strlcpy(ph->tools, json_get_str(s, "tools", ""), sizeof ph->tools);
     }
     for (s = json_get(j, "requirements") ? json_get(j, "requirements")->u.kids.head : NULL;
@@ -2286,6 +2291,47 @@ int tplan_selftest_reqs(const tplan_t *tp)
     return n;
 }
 
+/* Does the product's self-test decide about this step? A step of an iteration stage
+   marked (selftest) - there the self-test is also written and extended - or, in plans made
+   before that flag, a test stage once the plan has a self-test command. */
+int tplan_selftest_stage(const tplan_t *tp, const step_t *s)
+{
+    const phase_t *sg;
+    if (!s->stage[0] || s->iter <= 0 || !s->covers[0]) return 0;
+    if (tplan_selftest_eval(tp, "", s->covers, NULL) == 0) return 0; /* nothing it reports */
+    sg = tplan_step_phase(tp, s);
+    if (sg && sg->selftest) return 1;
+    return tp->selftest[0] && strstr(s->stage, "test") != NULL;
+}
+
+/* Requirements that only a later iteration writes. */
+static int st_later(const tplan_t *tp, const step_t *s, const req_t *q)
+{
+    int i, later = 0;
+    for (i = 0; i < tp->n; i++) {
+        const step_t *o = &tp->steps[i];
+        if (o->iter <= 0 || !covers_has(o->covers, q->id)) continue;
+        if (o->iter <= s->iter) return 0;
+        later = 1;
+    }
+    return later;
+}
+
+/* A self-test cannot pass for what is not written: the requirements of later iterations
+   that report PASS all the same. Their ids go to bad; returns their number. */
+int tplan_selftest_early(const tplan_t *tp, const step_t *s, const char *output, buf_t *bad)
+{
+    int i, n = 0;
+    for (i = 0; i < tp->nreq; i++) {
+        const req_t *q = &tp->reqs[i];
+        if (!st_reported(q) || !st_later(tp, s, q)) continue;
+        if (tplan_selftest_req(output, q->id) <= 0) continue;
+        if (bad) buf_printf(bad, "%s%s", n ? ", " : "", q->id);
+        n++;
+    }
+    return n;
+}
+
 int tplan_selftest_eval(const tplan_t *tp, const char *output, const char *covers, buf_t *bad)
 {
     int i, n = 0;
@@ -2318,9 +2364,51 @@ static const char *headless_browser(void)
 }
 
 /* What the model has to do in the generated self-test step. */
+static void selftest_examples(buf_t *out);
+
+/* The self-test in a step of an iteration: written with the product, extended there. */
+static void selftest_stage_brief(const tplan_t *tp, const step_t *cur, buf_t *out)
+{
+    buf_t later;
+    int i;
+    buf_init(&later);
+    for (i = 0; i < tp->nreq; i++)
+        if (st_reported(&tp->reqs[i]) && st_later(tp, cur, &tp->reqs[i]))
+            buf_printf(&later, "%s%s", later.len ? ", " : "", tp->reqs[i].id);
+    if (tp->selftest[0]) {
+        buf_printf(out, "Self-test: the product checks itself with `%s`. In this step add its "
+                        "checks for %s: each performs the user's action in the running "
+                        "product, looks at the result and prints \"R1 PASS\" or \"R1 FAIL: what "
+                        "was wrong\". When you report, tinycode runs the self-test: it must "
+                        "print PASS for %s.", tp->selftest, cur->covers, cur->covers);
+    } else {
+        buf_printf(out,
+            "Self-test: the product exists now, so make it check itself as a whole.\n"
+            "1. Add a self-test mode to the product (design, section \"Self-test\"): started in "
+            "that mode it performs the user's actions (input, key press, click, request, "
+            "argument) for %s without a person, looks at the result and prints one line per "
+            "requirement: \"R1 PASS\" or \"R1 FAIL: what was wrong\".\n"
+            "2. Write the script selftest.sh that starts the product in that mode and prints "
+            "the lines. When the product has something to look at (a page, a window), the "
+            "script also saves a picture of the final screen as selftest.png - you will be "
+            "asked to look at it.\n"
+            "3. Run it yourself, then call step_done with check \"sh selftest.sh\". tinycode "
+            "runs it: it must print PASS for %s. The exit code does not matter, only the "
+            "lines. The command stays the plan's self-test; later iterations extend the "
+            "script and the checks.", cur->covers, cur->covers);
+    }
+    if (later.len)
+        buf_printf(out, " %s belong to later iterations: they must not print PASS yet (no "
+                        "line, or \"FAIL: not written yet\") - a PASS for something that does "
+                        "not exist is refused.", buf_str(&later));
+    buf_puts(out, "\nNot a test: grep in the source, \"the file exists\", a command that cannot "
+                  "fail (open, echo), a copy of the product's code in another language.\n");
+    if (!tp->selftest[0]) selftest_examples(out);
+    buf_free(&later);
+}
+
 static void selftest_brief(const tplan_t *tp, buf_t *out)
 {
-    const char *br = headless_browser();
     int i, first = 1;
     buf_puts(out,
         "Self-test step. Do these three things:\n"
@@ -2346,8 +2434,14 @@ static void selftest_brief(const tplan_t *tp, buf_t *out)
         "tinycode runs the command again after every iteration and at the end; then the "
         "requirements must report PASS.\n"
         "Not a test: grep in the source, \"the file exists\", a command that cannot fail (open, "
-        "echo), a copy of the product's code in another language.\n"
-        "What selftest.sh can contain:\n");
+        "echo), a copy of the product's code in another language.\n");
+    selftest_examples(out);
+}
+
+static void selftest_examples(buf_t *out)
+{
+    const char *br = headless_browser();
+    buf_puts(out, "What selftest.sh can contain:\n");
     if (br)
         buf_printf(out, "- web page: \"%s\" --headless --disable-gpu "
                         "--virtual-time-budget=5000 --dump-dom \"file://$PWD/index.html?selftest\" "
@@ -2718,10 +2812,7 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
                 }
         }
         if (tplan_is_selftest_step(tp, cur)) selftest_brief(tp, out);
-        if (tp->selftest[0] && cur->stage[0] && strstr(cur->stage, "test") && cur->covers[0])
-            buf_printf(out, "When you finish, tinycode runs the self-test `%s`: it must report "
-                            "PASS for %s. If the self-test does not cover one of them yet, extend "
-                            "it.\n", tp->selftest, cur->covers);
+        if (tplan_selftest_stage(tp, cur)) selftest_stage_brief(tp, cur, out);
         if (*cur->detail) buf_printf(out, "Details: %s\n", cur->detail);
         buf_printf(out, "Done when: %s\n", cur->done_when);
         if (cur->check && *cur->check)

@@ -2194,9 +2194,7 @@ static unsigned long out_sig(const char *t)
 static const char *step_gate(const agent_t *a, const step_t *s)
 {
     if (s->check && *s->check) return s->check;
-    if (a->tp->selftest[0] && s->stage[0] && strstr(s->stage, "test") &&
-        tplan_selftest_eval(a->tp, "", s->covers, NULL) > 0)
-        return a->tp->selftest;
+    if (a->tp->selftest[0] && tplan_selftest_stage(a->tp, s)) return a->tp->selftest;
     return NULL;
 }
 
@@ -2209,8 +2207,11 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
     /* a command decides about the step: it is never given up. As long as the result of
        the command changes the model goes on in the same conversation; when it stands
        still, the step starts over. */
-    int hard = has_check || tplan_is_selftest_step(a->tp, s) || step_gate(a, s) != NULL;
+    int stage_st = tplan_selftest_stage(a->tp, s); /* the self-test is written or extended
+                                                     here, and decides about the step */
+    int hard = has_check || tplan_is_selftest_step(a->tp, s) || stage_st;
     unsigned long sig = 0, csig = 0;
+    char stcmd[sizeof a->tp->selftest]; /* the self-test command the model gave in this step */
     char err[1200];
     buf_t what, extra, problem;
     if (s->status != STEP_ACTIVE) {
@@ -2221,6 +2222,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
     agent_update_tools(a);
     if (tplan_is_verify_step(a->tp, s)) return exec_verify(a, s, clear, user);
 
+    stcmd[0] = 0;
     buf_init(&extra);
     if (has_check && ph && ph->autorun && !(user && *user)) {
         /* nothing to do when the command already passes: no model call at all */
@@ -2355,7 +2357,7 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                     tc_strlcpy(a->tp->selftest, cmd, sizeof a->tp->selftest);
                 buf_free(&out);
             }
-        } else if (has_check || (a->step_check && *a->step_check)) {
+        } else if (has_check || (a->step_check && *a->step_check && !stage_st)) {
             const char *cmd = has_check ? s->check : a->step_check;
             buf_t out;
             int r;
@@ -2378,17 +2380,27 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                                      "command that really proves the step.", cmd, buf_str(&out));
             buf_free(&out);
         }
-        if (!problem.len && a->tp->selftest[0] && s->stage[0] && strstr(s->stage, "test") &&
-            tplan_selftest_eval(a->tp, "", s->covers, NULL) > 0) {
+        if (stage_st && !a->tp->selftest[0] && a->step_check && *a->step_check &&
+            strlen(a->step_check) < sizeof stcmd)
+            tc_strlcpy(stcmd, a->step_check, sizeof stcmd); /* the plan has none yet */
+        if (!problem.len && stage_st && !a->tp->selftest[0] && !stcmd[0]) {
+            buf_puts(&problem, a->step_check && *a->step_check
+                ? "the self-test command is too long: put it into the script selftest.sh and "
+                  "give \"sh selftest.sh\" as step_done 'check'"
+                : "the product has no self-test yet. Write it now (see \"Self-test\" in the "
+                  "plan status) and give the command that starts it as step_done 'check', "
+                  "e.g. \"sh selftest.sh\" - tinycode runs it itself");
+        } else if (!problem.len && stage_st) {
             /* the test stage of an iteration: the product's self-test must report PASS for
-               the requirements of the iteration */
+               the requirements of the iteration, and for none that is not written yet */
+            const char *stc = a->tp->selftest[0] ? a->tp->selftest : stcmd;
             buf_t out, bad;
             time_t t0 = time(NULL);
             int r;
             buf_init(&out);
             buf_init(&bad);
             ran_check = 1;
-            r = run_check(a, a->tp->selftest, &out);
+            r = run_check(a, stc, &out);
             if (r < 0) {
                 buf_free(&out);
                 buf_free(&bad);
@@ -2404,9 +2416,18 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
                                      "output:\n%s\nFix the product until these requirements "
                                      "report PASS. If the self-test has no check for one of "
                                      "them, add it; if one of its checks is wrong, say why and "
-                                     "fix that check only", a->tp->selftest, buf_str(&bad),
+                                     "fix that check only", stc, buf_str(&bad),
                            out.len ? buf_str(&out) : "(no output)");
-            else if (a->cfg->plan_look && looks < 2 && selftest_shot(t0) &&
+            else if (tplan_selftest_early(a->tp, s, buf_str(&out), &bad) > 0)
+                buf_printf(&problem, "the self-test `%s` reports PASS for %s, but the "
+                                     "iterations that write them have not run yet. A check "
+                                     "that passes for something that does not exist tests "
+                                     "nothing: make every check start the real product and "
+                                     "look at what it does, and let these report \"FAIL: not "
+                                     "written yet\" until their iteration", stc, buf_str(&bad));
+            else if (!a->tp->selftest[0]) /* accepted: from now on the plan's self-test */
+                tc_strlcpy(a->tp->selftest, stc, sizeof a->tp->selftest);
+            if (!problem.len && a->cfg->plan_look && looks < 2 && selftest_shot(t0) &&
                      !looked_at_shot(s) && ++looks)
                 /* what the user sees: only eyes can tell, so the model has to look. Asking
                    for that is not a failed report (no attempt is counted), and a model that
