@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <signal.h>
 
-#define TC_VERSION "0.7.1"
+#define TC_VERSION "0.7.2"
 
 /* Set by the SIGINT handler while the agent is busy. */
 extern volatile sig_atomic_t tc_interrupted;
