@@ -11,8 +11,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define MAX_GREP_MATCHES 200
-#define MAX_GLOB_RESULTS 500
 #define MAX_GREP_FILE (4 * 1024 * 1024)
 
 static int skip_dir(const char *name)
@@ -165,7 +163,7 @@ static int glob_cb(void *ud, const char *path, int is_dir)
         target = sl ? sl + 1 : path;
     }
     if (!glob_match(g->pattern, target)) return 0;
-    if (g->n >= MAX_GLOB_RESULTS) {
+    if (g->n >= (size_t)tool_glob_results()) {
         g->more = 1;
         return 1;
     }
@@ -212,7 +210,7 @@ int tool_glob(const json_value *in, buf_t *out)
     }
     free(g.res);
     if (g.more) buf_printf(out, "... (more than %d results; narrow the pattern)\n",
-                           MAX_GLOB_RESULTS);
+                           tool_glob_results());
     if (g.n == 0) buf_puts(out, "No files matched.");
     return 0;
 }
@@ -248,7 +246,7 @@ static void grep_file(grep_ctx *g, const char *full, const char *display)
     g->files++;
     s = data;
     end = data + len;
-    while (s < end && g->matches < MAX_GREP_MATCHES) {
+    while (s < end && g->matches < tool_grep_matches()) {
         char *nl = memchr(s, '\n', (size_t)(end - s));
         char save = 0;
         if (nl) {
@@ -284,7 +282,7 @@ static int grep_cb(void *ud, const char *path, int is_dir)
     if (strcmp(g->root, ".") == 0) tc_strlcpy(disp, path, sizeof disp);
     else snprintf(disp, sizeof disp, "%s/%s", g->root, path);
     grep_file(g, full, disp);
-    return g->matches >= MAX_GREP_MATCHES;
+    return g->matches >= tool_grep_matches();
 }
 
 int tool_grep(const json_value *in, buf_t *out)
@@ -324,9 +322,9 @@ int tool_grep(const json_value *in, buf_t *out)
     }
     regfree(&g.re);
     free(root);
-    if (g.matches >= MAX_GREP_MATCHES)
+    if (g.matches >= tool_grep_matches())
         buf_printf(out, "... (stopped after %d matches; refine the pattern)\n",
-                   MAX_GREP_MATCHES);
+                   tool_grep_matches());
     if (g.matches == 0) buf_puts(out, "No matches.");
     return 0;
 }

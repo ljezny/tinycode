@@ -11,7 +11,6 @@
 #include <sys/stat.h>
 
 #define MAX_LINE_CHARS 2000
-#define DEFAULT_LIMIT 2000
 #define MAX_READ_OUTPUT (256 * 1024)
 
 static int need_str(const json_value *in, const char *key, const char **val, buf_t *out)
@@ -110,7 +109,7 @@ int tool_read_file(const json_value *in, buf_t *out)
     char *path, *data;
     size_t len, i, check;
     long offset = (long)json_get_num(in, "offset", 1);
-    long limit = (long)json_get_num(in, "limit", DEFAULT_LIMIT);
+    long limit = (long)json_get_num(in, "limit", tool_read_lines());
 
     if (need_str(in, "path", &p, out)) return -1;
     path = tool_path(p);
@@ -127,7 +126,7 @@ int tool_read_file(const json_value *in, buf_t *out)
     }
     free(path);
     if (offset < 1) offset = 1;
-    if (limit < 1) limit = DEFAULT_LIMIT;
+    if (limit < 1) limit = tool_read_lines();
     if ((len >= 5 && memcmp(data, "%PDF-", 5) == 0) || (has_pdf_ext(p) && pdf_is_pdf(data, len))) {
         int rc = read_pdf(in, p, data, len, offset, limit, out);
         free(data);
@@ -158,6 +157,11 @@ int tool_write_file(const json_value *in, buf_t *out)
     char *path;
     int existed;
     if (need_str(in, "path", &p, out) || need_str(in, "content", &content, out)) return -1;
+    if (!strncmp(content, "[tinycode: ", 11)) {
+        buf_puts(out, "Error: that is a note tinycode left in place of old file content, not "
+                      "content. Write the real content of the file.");
+        return -1;
+    }
     path = tool_path(p);
     existed = tc_file_exists(path);
     tc_mkdirs_for(path);

@@ -33,7 +33,7 @@ static const tool_def TOOLS[] = {
      "{\"type\":\"object\",\"properties\":{"
      "\"path\":{\"type\":\"string\",\"description\":\"File path\"},"
      "\"offset\":{\"type\":\"integer\",\"description\":\"1-based line to start at\"},"
-     "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default 2000)\"},"
+     "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default: what fits the context, at most 2000)\"},"
      "\"pages\":{\"type\":\"string\",\"description\":\"PDF only: page or range, e.g. \\\"3\\\" or \\\"2-5\\\" (default all)\"}"
      "},\"required\":[\"path\"]}",
      1, tool_read_file, 0},
@@ -419,6 +419,25 @@ static unsigned g_out_seq;
 void tool_set_output_limit(size_t bytes) { if (bytes >= 2000) g_out_limit = bytes; }
 size_t tool_output_limit(void) { return g_out_limit; }
 const char *tool_output_dir(void) { return g_out_dir; }
+
+static long g_read_lines = 2000;
+static int g_grep_matches = 200, g_glob_results = 500;
+static size_t g_result_limit = 100000;
+
+static long clampl(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+void tool_set_context(long tokens)
+{
+    if (tokens <= 0) tokens = 1000000;
+    g_read_lines = clampl(tokens / 128, 150, 2000);        /* 32k: 256 lines */
+    g_grep_matches = (int)clampl(tokens / 650, 40, 200);   /* 32k: 50 */
+    g_glob_results = (int)clampl(tokens / 330, 80, 500);   /* 32k: 99 */
+    g_result_limit = (size_t)clampl(tokens * 4 / 10, 8000, 100000); /* 10%; 32k: 13 kB */
+}
+long tool_read_lines(void) { return g_read_lines; }
+int tool_grep_matches(void) { return g_grep_matches; }
+int tool_glob_results(void) { return g_glob_results; }
+size_t tool_result_limit(void) { return g_result_limit; }
 
 void tool_set_output_dir(const char *dir)
 {

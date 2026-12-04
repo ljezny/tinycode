@@ -1032,7 +1032,7 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     buf_init(&out);
     rc = t->run(input, &out);
     if (a->tp && !a->plan_mode) journal_tool(a, name, input, rc, buf_str(&out));
-    tool_truncate(&out, 100000);
+    tool_truncate(&out, tool_result_limit());
     {
         size_t clean_len;
         char *clean = utf8_sanitize(buf_str(&out), out.len, &clean_len);
@@ -1080,6 +1080,114 @@ static void set_output_limit(agent_t *a)
     if (lim > 30000) lim = 30000;
     if (lim < 6000) lim = 6000;
     tool_set_output_limit((size_t)lim);
+    tool_set_context(p->context_limit);
+}
+
+/* ---- history: what the conversation no longer needs ---- */
+
+#define TIDY_MARK "[tinycode: "
+
+typedef struct {
+    json_value *use, *res; /* the tool_use block and its tool_result */
+    const char *name;
+    char *path;            /* resolved path of read_file / write_file / edit_file */
+} hcall_t;
+
+static void tidy_result(json_value *res, const char *note)
+{
+    json_value *c = json_get(res, "content");
+    if (!c || c->type != JSON_STRING || c->u.str.len < 300 ||
+        !strncmp(c->u.str.s, TIDY_MARK, sizeof TIDY_MARK - 1)) return;
+    json_set(res, "content", json_string(note));
+}
+
+/* Drops from the history what is on disk or further down anyway: the content of files
+   already written, reads of a file that changed or was read again since, and the output
+   of a command that was run again. The model works from the newest state and the context
+   fills more slowly. */
+static void history_tidy(agent_t *a)
+{
+    hcall_t *c = NULL;
+    size_t n = 0, cap = 0, i, j;
+    json_value *m, *b;
+    for (m = a->messages->u.kids.head; m; m = m->next) {
+        json_value *content = json_get(m, "content");
+        const char *role = json_get_str(m, "role", "");
+        if (!content || content->type != JSON_ARRAY) continue;
+        for (b = content->u.kids.head; b; b = b->next) {
+            const char *type = json_get_str(b, "type", "");
+            if (!strcmp(role, "assistant") && !strcmp(type, "tool_use")) {
+                const char *p;
+                if (n == cap) {
+                    hcall_t *nc = realloc(c, (cap = cap ? cap * 2 : 64) * sizeof *c);
+                    if (!nc) { cap = n; goto done; }
+                    c = nc;
+                }
+                memset(&c[n], 0, sizeof c[n]);
+                c[n].use = b;
+                c[n].name = json_get_str(b, "name", "");
+                p = json_get_str(json_get(b, "input"), "path", NULL);
+                if (p && (!strcmp(c[n].name, "read_file") || !strcmp(c[n].name, "write_file") ||
+                          !strcmp(c[n].name, "edit_file")))
+                    c[n].path = tool_path(p);
+                n++;
+            } else if (!strcmp(role, "user") && !strcmp(type, "tool_result")) {
+                const char *id = json_get_str(b, "tool_use_id", "");
+                for (i = n; i-- > 0;)
+                    if (!c[i].res && !strcmp(json_get_str(c[i].use, "id", ""), id)) {
+                        c[i].res = b;
+                        break;
+                    }
+            }
+        }
+    }
+    for (i = 0; i < n; i++) {
+        json_value *in = json_get(c[i].use, "input");
+        int err;
+        if (!c[i].res) continue;
+        err = json_get_bool(c[i].res, "is_error", 0);
+        if (!strcmp(c[i].name, "write_file") && !err) {
+            json_value *body = json_get(in, "content");
+            if (body && body->type == JSON_STRING && body->u.str.len > 400 &&
+                strncmp(body->u.str.s, TIDY_MARK, sizeof TIDY_MARK - 1)) {
+                char note[200];
+                snprintf(note, sizeof note, TIDY_MARK "%lu bytes were written to the file; "
+                         "this copy was dropped from the conversation - read the file to "
+                         "see it]", (unsigned long)body->u.str.len);
+                json_set(in, "content", json_string(note));
+            }
+        } else if (!strcmp(c[i].name, "read_file") && !err && c[i].path) {
+            double off = json_get_num(in, "offset", 1), lim = json_get_num(in, "limit", 0);
+            for (j = i + 1; j < n; j++) {
+                json_value *jin = json_get(c[j].use, "input");
+                if (!c[j].res || !c[j].path || json_get_bool(c[j].res, "is_error", 0) ||
+                    strcmp(c[j].path, c[i].path)) continue;
+                if (strcmp(c[j].name, "read_file")) {
+                    tidy_result(c[i].res, TIDY_MARK "the file was changed after this read, so "
+                                "the old text was dropped - read the file again if you need "
+                                "it]");
+                    break;
+                }
+                if (json_get_num(jin, "offset", 1) == off && json_get_num(jin, "limit", 0) == lim) {
+                    tidy_result(c[i].res, TIDY_MARK "the same part of the file was read again "
+                                "later - see the newer read below]");
+                    break;
+                }
+            }
+        } else if (!strcmp(c[i].name, "bash")) {
+            const char *cmd = json_get_str(in, "command", NULL);
+            for (j = i + 1; cmd && j < n; j++)
+                if (c[j].res && !strcmp(c[j].name, "bash") &&
+                    !strcmp(json_get_str(json_get(c[j].use, "input"), "command", ""), cmd)) {
+                    tidy_result(c[i].res, TIDY_MARK "the same command was run again later - "
+                                "its newer output is below]");
+                    break;
+                }
+        }
+    }
+done:
+    for (i = 0; i < n; i++) free(c[i].path);
+    free(c);
 }
 
 static void agent_record_speed(agent_t *a, const llm_result *res)
@@ -1155,6 +1263,7 @@ static int run_loop(agent_t *a)
         int progressed, fresh_calls = 0;
         agent_update_tools(a); /* plan phase may have changed the tool groups */
         set_output_limit(a);
+        history_tidy(a);
         system = agent_system_prompt(a);
         status = agent_plan_status(a);
         memset(&req, 0, sizeof req);

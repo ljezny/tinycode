@@ -141,6 +141,34 @@ check "bash: exit code reported" has "$T/log/req_2.json" 'exit code 0'
 check "bash: read_file result" has "$T/log/req_3.json" '1\\tpayload'
 check "bash: three requests" [ -f "$T/log/req_3.json" ] && [ ! -f "$T/log/req_4.json" ]
 
+# 4b. history tidy: old reads of a changed file, written content and repeated command output
+#     leave the conversation; tool results follow the context size
+setup tidy
+i=1; while [ $i -le 400 ]; do printf 'line%03d marker text of the big file\n' $i; i=$((i + 1)); done > "$T/work/big.txt"
+BODY=$(i=1; while [ $i -le 30 ]; do printf 'filler-line-%02d of the new file\\n' $i; i=$((i + 1)); done)
+resp_tool "$S/resp_1" t1 read_file '{"path":"big.txt"}'
+resp_tool "$S/resp_2" t2 edit_file '{"path":"big.txt","old_string":"line003 marker","new_string":"LINE003 marker"}'
+resp_tool "$S/resp_3" t3 write_file "{\"path\":\"new.txt\",\"content\":\"$BODY\"}"
+resp_tool "$S/resp_4" t4 bash '{"command":"head -40 big.txt"}'
+resp_tool "$S/resp_5" t5 bash '{"command":"head -40 big.txt"}'
+resp_text "$S/resp_6" "Tidy done."
+start_mock "mock.context_limit = 32768"
+run_tc --mode auto -p "go"
+stop_mock
+check "tidy: exit 0" [ "$RC" = 0 ]
+check "tidy: read sent first" has "$T/log/req_2.json" 'line200 marker'
+check "tidy: read follows the context size" has "$T/log/req_2.json" 'use offset=257 to continue'
+check "tidy: read stops at the limit" hasnt "$T/log/req_2.json" 'line300 marker'
+check "tidy: edit shows the place" has "$T/log/req_3.json" '3\\tLINE003 marker'
+check "tidy: stale read dropped" hasnt "$T/log/req_3.json" 'line200 marker'
+check "tidy: stale read note" has "$T/log/req_3.json" 'the file was changed after this read'
+check "tidy: file written whole" has "$T/work/new.txt" 'filler-line-30'
+check "tidy: written content dropped" hasnt "$T/log/req_4.json" 'filler-line-30'
+check "tidy: written content note" has "$T/log/req_4.json" 'bytes were written to the file'
+check "tidy: command output kept" has "$T/log/req_5.json" 'line040 marker'
+check "tidy: older output dropped" has "$T/log/req_6.json" 'the same command was run again later'
+check "tidy: newest output kept once" [ "$(grep -o 'line040 marker' "$T/log/req_6.json" | wc -l | tr -d ' ')" = 1 ]
+
 # 5. /goal: continues until goal_status done
 setup goal
 resp_tool "$S/resp_1" g1 write_file '{"path":"g.txt","content":"goal"}'

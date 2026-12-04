@@ -51,6 +51,14 @@ int tool_condense(buf_t *b, size_t max, int head_lines, int tail_lines, char *sa
 /* Byte limit used for bash output (set from the model's context size). */
 void tool_set_output_limit(size_t bytes);
 size_t tool_output_limit(void);
+/* Sizes of tool results that fit a context of that many tokens (0 = the defaults for a
+   large context): default lines of read_file, matches of grep, results of glob, bytes of
+   one result. */
+void tool_set_context(long tokens);
+long tool_read_lines(void);
+int tool_grep_matches(void);
+int tool_glob_results(void);
+size_t tool_result_limit(void);
 void tool_set_output_dir(const char *dir);
 const char *tool_output_dir(void);
 /* Expand "~/" and return malloc'd path. */

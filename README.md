@@ -229,6 +229,16 @@ kontextu zjistí ze serveru (`/api/ps`, jinak `num_ctx` z `/api/show`), pokud ji
 nenastavíš ručně (`ollama.context_limit`). Při dosažení `compact_at` (výchozí 80 %) se
 konverzace sama shrne, a to i uprostřed dlouhé práce s nástroji (pak model pokračuje).
 
+**Výsledky nástrojů podle kontextu:** velikost toho, co nástroje vracejí, se řídí
+`context_limit`. Jeden výsledek zabere nejvýš asi 10 % kontextu, `read_file` bez `limit` vrátí
+při 32k kontextu 256 řádků (při 200k 1562, nejvýš 2000) a na konci řekne, kolik řádků zbývá,
+`grep` vrátí 50 shod (nejvýš 200), `glob` 99 cest (nejvýš 500).
+
+**Úklid historie:** před každým požadavkem tinycode z konverzace vyhodí, co je na disku nebo
+níž v konverzaci: obsah už zapsaného `write_file`, výpis souboru, který se od čtení změnil nebo
+byl přečten znovu, a výstup příkazu, který běžel znovu. Na místě zůstane krátká poznámka
+`[tinycode: …]`. Model tak pracuje s nejnovějším stavem a kontext se plní pomaleji.
+
 **Limit délky odpovědi (`max_tokens`):** výchozí je 32768 pro Ollamu a 32000 pro Anthropic
 (`<profil>.max_tokens` v configu). Když odpověď limit přesto vyčerpá, tinycode to nepřejde:
 bez volání nástroje pošle model pokračovat menšími kroky. Uříznuté volání nástroje

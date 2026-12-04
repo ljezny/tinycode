@@ -820,6 +820,23 @@ static void test_tools(void)
     }
     CHECK(run(tool_edit_file, "{\"path\":\"dup.txt\",\"old_string\":\"\",\"new_string\":\"q\"}", &out) != 0);
 
+    /* result sizes follow the context; a note in place of content is not content */
+    tool_set_context(32768);
+    CHECK(tool_read_lines() == 256);
+    CHECK(tool_grep_matches() == 50);
+    CHECK(tool_result_limit() == 13107);
+    tool_set_context(200000);
+    CHECK(tool_read_lines() == 1562);
+    CHECK(tool_result_limit() == 80000);
+    tool_set_context(0);
+    CHECK(tool_read_lines() == 2000);
+    CHECK(tool_grep_matches() == 200);
+    CHECK(tool_glob_results() == 500);
+    CHECK(tool_result_limit() == 100000);
+    CHECK(run(tool_write_file, "{\"path\":\"n.txt\",\"content\":\"[tinycode: 9 bytes were written]\"}", &out) != 0);
+    CHECK(strstr(out.p, "Write the real content") != NULL);
+    CHECK(!tc_file_exists("n.txt"));
+
     /* list_dir */
     CHECK(run(tool_list_dir, "{}", &out) == 0);
     CHECK_STR(out.p, "big.txt\nbin.dat\ndup.txt\nsub/\n");
