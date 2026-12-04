@@ -26,6 +26,7 @@ static int need_str(const json_value *in, const char *key, const char **val, buf
 
 static int read_symbol(const char *p, const char *sym, const char *data, size_t len, buf_t *out);
 static int read_outline(const char *p, const char *data, size_t len, buf_t *out);
+static long count_lines(const char *data, size_t len);
 
 /* Append lines offset.. (at most limit) of text with cat -n style numbers. */
 static void number_lines(const char *data, size_t len, long offset, long limit, buf_t *out)
@@ -162,7 +163,14 @@ int tool_read_file(const json_value *in, buf_t *out)
             return 0;
         }
     }
-    number_lines(data, len, offset, limit, out);
+    if (!json_get(in, "limit") && tool_outline_lines() > 0 && repomap_is_source(p) &&
+        count_lines(data, len) > tool_outline_lines() && limit > 80) {
+        number_lines(data, len, offset, 80, out); /* a part, not the rest of a long file */
+        if (out->len && out->p[out->len - 1] == ')')
+            buf_puts(out, " - or read a definition by name with symbol");
+    } else {
+        number_lines(data, len, offset, limit, out);
+    }
     free(data);
     return 0;
 }
@@ -385,8 +393,32 @@ static long def_end(const char *data, size_t len, long from, long total)
     return last;
 }
 
-/* read_file symbol=...: the lines of one definition */
+static int read_one_symbol(const char *p, const char *sym, const char *data, size_t len,
+                           buf_t *out);
+
+/* read_file symbol=...: the lines of one definition, or of several ("load,play") */
 static int read_symbol(const char *p, const char *sym, const char *data, size_t len, buf_t *out)
+{
+    const char *s = sym;
+    int found = 0, asked = 0;
+    while (*s) {
+        const char *e = s + strcspn(s, ",; ");
+        char name[96];
+        size_t n = (size_t)(e - s);
+        if (n && n < sizeof name && asked < 8) {
+            memcpy(name, s, n);
+            name[n] = 0;
+            if (n > 2 && name[n - 1] == ')' && name[n - 2] == '(') name[n - 2] = 0; /* play() */
+            if (asked++) buf_puts(out, "\n");
+            if (read_one_symbol(p, name, data, len, out) == 0) found++;
+        }
+        s = e + strspn(e, ",; ");
+    }
+    return found ? 0 : -1;
+}
+
+static int read_one_symbol(const char *p, const char *sym, const char *data, size_t len,
+                           buf_t *out)
 {
     buf_t syms;
     const char *s;
@@ -445,18 +477,32 @@ static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
     total = count_lines(data, len);
     if (total <= max) return 0;
     buf_init(&syms);
-    n = repomap_symbols(path_ext(p), data, len, 1, -1, &syms);
+    n = repomap_symbols(path_ext(p), data, len, 0, -1, &syms);
     if (n <= 0 || syms.len > 6000) {
         buf_free(&syms);
         return 0;
     }
     buf_printf(out, "[%s has %ld lines - too long to return whole. Below: its first %d lines, "
-                    "then its definitions with their line numbers.]\n", p, total, OUTLINE_HEAD);
+                    "then the names of its definitions.]\n", p, total, OUTLINE_HEAD);
     show_lines(data, len, 1, OUTLINE_HEAD, out);
-    buf_printf(out, "...\nDefinitions (name:line): %s\n", buf_str(&syms));
-    buf_printf(out, "You have NOT seen lines %d-%ld. Read what you need: read_file with "
-                    "symbol=\"name\" for one definition, or with offset and limit for a range.",
-               OUTLINE_HEAD + 1, total);
+    buf_printf(out, "...\nDefinitions: %s\n", buf_str(&syms));
+    {   /* a ready call with real names: the last two definitions, never seen in the head */
+        const char *all = buf_str(&syms), *b = all + syms.len, *a;
+        char ex[200];
+        int commas = 0;
+        for (a = b; a > all; a--)
+            if (a[-1] == ',' && ++commas == 2) break;
+        while (*a == ' ') a++;
+        snprintf(ex, sizeof ex, "%.*s", (int)(b - a < 190 ? b - a : 190), a);
+        {   /* "x, y" -> "x,y" */
+            char *sp;
+            while ((sp = strstr(ex, ", ")) != NULL) memmove(sp + 1, sp + 2, strlen(sp + 2) + 1);
+        }
+        buf_printf(out, "You have NOT seen lines %d-%ld. Read the definitions you need by "
+                        "name, several in one call - e.g. read_file(path=\"%s\", "
+                        "symbol=\"%s\"). Do not read the rest of the file with offset.",
+                   OUTLINE_HEAD + 1, total, p, ex);
+    }
     buf_free(&syms);
     return 1;
 }

@@ -245,8 +245,9 @@ při 32k kontextu 256 řádků (při 200k 1562, nejvýš 2000) a na konci řekne
 
 **Osnova místo celého souboru:** delší zdrojový soubor (při 32k kontextu nad 120 řádků, při
 64k nad 170, nejvýš 600) vrátí `read_file` bez `offset`/`limit` jako osnovu: prvních 40 řádků
-a seznam definic s čísly řádků. Jednu funkci, třídu nebo typ pak model přečte jménem,
-`read_file(path, symbol="load")`, nebo rozsah přes `offset`/`limit`. V kroku Code review se
+a jména definic, s hotovým příkladem volání. Funkce, třídy nebo typy pak model čte jménem,
+i několik najednou: `read_file(path, symbol="load,play")`. Samotný `offset` bez `limit`
+vrátí u takového souboru jen 80 řádků, ne zbytek souboru. V kroku Code review se
 soubory čtou celé.
 
 **Úklid historie:** před každým požadavkem tinycode z konverzace vyhodí, co je na disku nebo

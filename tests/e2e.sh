@@ -181,7 +181,7 @@ start_mock "mock.context_limit = 32768"
 run_tc --mode auto -p "go"
 stop_mock
 check "outline: exit 0" [ "$RC" = 0 ]
-check "outline: definitions listed" has "$T/log/req_2.json" 'Definitions (name:line): Player:1, load:2, play:205'
+check "outline: definitions listed" has "$T/log/req_2.json" 'Definitions: Player, load, play'
 check "outline: the rest is not sent" hasnt "$T/log/req_2.json" 'filler 150'
 check "outline: says what was not seen" has "$T/log/req_2.json" 'You have NOT seen lines 41-208'
 check "outline: definition by name" has "$T/log/req_3.json" 'sound()'

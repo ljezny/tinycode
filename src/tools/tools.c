@@ -34,7 +34,7 @@ static const tool_def TOOLS[] = {
      "use pages to pick pages.",
      "{\"type\":\"object\",\"properties\":{"
      "\"path\":{\"type\":\"string\",\"description\":\"File path\"},"
-     "\"symbol\":{\"type\":\"string\",\"description\":\"Name of one function, class or type: only its lines are returned\"},"
+     "\"symbol\":{\"type\":\"string\",\"description\":\"Names of functions, classes or types to read, comma-separated (e.g. load,play): only their lines are returned. The way to read a long source file\"},"
      "\"offset\":{\"type\":\"integer\",\"description\":\"1-based line to start at\"},"
      "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default: what fits the context, at most 2000)\"},"
      "\"pages\":{\"type\":\"string\",\"description\":\"PDF only: page or range, e.g. \\\"3\\\" or \\\"2-5\\\" (default all)\"}"
