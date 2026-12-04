@@ -118,7 +118,7 @@ static void coerce(json_value *ans, const json_value *schema)
         {
             char e[64];
             json_value *parsed = json_parse(v->u.str.s, v->u.str.len, e, sizeof e);
-            if (parsed && parsed->type == (arr ? JSON_ARRAY : JSON_OBJECT))
+            if (parsed && (parsed->type == JSON_ARRAY || parsed->type == JSON_OBJECT))
                 json_set(ans, p->key, parsed);
             else
                 json_free(parsed);
@@ -815,8 +815,10 @@ static int form_steps(pq_t *q, json_value *in)
             if (need_title) buf_puts(&req, "\"title\"");
             buf_puts(&quest, "The plan runs through the phases below, in this order. For "
                              "every phase say what exactly is done in it for THIS request "
-                             "(detail) and how to tell it is finished (done_when). Normally "
-                             "one step per phase. Name what the request and the project give "
+                             "(detail) and how to tell it is finished (done_when). Exactly "
+                             "ONE step per phase: a phase is not split into parts here, and "
+                             "the parts of the product are not planned here - the iterations "
+                             "and the design document do that. Name what the request and the project give "
                              "you; where the answer depends on what an earlier phase finds "
                              "out, say what the phase has to find out - do not guess the "
                              "result.\nPhases:\n");
@@ -827,11 +829,19 @@ static int form_steps(pq_t *q, json_value *in)
                                ph->title, ph->iterative ? " from the iterations" : "");
                     continue;
                 }
-                buf_printf(&schema, "%s\"%s\":{\"type\":\"array\",\"description\":\"Step(s) "
-                                    "of the phase '%s'%s\",\"items\":%s}", n++ ? "," : "",
-                           ph->key, ph->title,
-                           ph->optional ? ". Optional: leave it out when the request does "
-                                          "not need it" : "", STEP);
+                /* one step per phase; only a plain working phase of a plan without
+                   iterations (the "do" of a task) may be a list of steps */
+                if (q->sdlc || ph->doc[0] || ph->run || ph->runfail || ph->repro || ph->readcode)
+                    buf_printf(&schema, "%s\"%s\":{\"description\":\"The ONE step of the "
+                                        "phase '%s'%s\",%s", n++ ? "," : "", ph->key, ph->title,
+                               ph->optional ? ". Optional: leave it out when the request does "
+                                              "not need it" : "", STEP + 1);
+                else
+                    buf_printf(&schema, "%s\"%s\":{\"type\":\"array\",\"description\":"
+                                        "\"Step(s) of the phase '%s'%s\",\"items\":%s}",
+                               n++ ? "," : "", ph->key, ph->title,
+                               ph->optional ? ". Optional: leave it out when the request does "
+                                              "not need it" : "", STEP);
                 buf_printf(&quest, "- %s%s: %s - %s\n", ph->key,
                            ph->optional ? " (optional)" : "", ph->title, ph->desc);
                 if (!ph->optional) buf_printf(&req, "%s\"%s\"", req.len ? "," : "", ph->key);
@@ -867,6 +877,30 @@ static int form_steps(pq_t *q, json_value *in)
                 const phase_t *ph = &q->phases[k];
                 const json_value *v = json_get(ans, ph->key), *s;
                 if (gen_phase(ph) || !v || v->type != JSON_ARRAY) continue;
+                if (ph->doc[0] && json_count(v) > 1) {
+                    /* a phase that ends with a document is one step: tinycode asks for
+                       the document section by section there. Several steps given for it
+                       are folded into one. */
+                    json_value *st = json_object();
+                    buf_t d, w;
+                    buf_init(&d);
+                    buf_init(&w);
+                    for (s = v->u.kids.head; s; s = s->next) {
+                        if (*sget(s, "title") || *sget(s, "detail"))
+                            buf_printf(&d, "%s%s%s%s", d.len ? "\n" : "", sget(s, "title"),
+                                       *sget(s, "title") && *sget(s, "detail") ? ": " : "",
+                                       sget(s, "detail"));
+                        buf_printf(&w, "%s%s", w.len ? "; " : "", sget(s, "done_when"));
+                    }
+                    json_set(st, "phase", json_string(ph->key));
+                    json_set(st, "title", json_string(ph->title));
+                    json_set(st, "detail", json_string(buf_str(&d)));
+                    json_set(st, "done_when", json_string(buf_str(&w)));
+                    json_push(steps, st);
+                    buf_free(&d);
+                    buf_free(&w);
+                    continue;
+                }
                 for (s = v->u.kids.head; s; s = s->next) {
                     json_value *st = json_object();
                     json_set(st, "phase", json_string(ph->key));

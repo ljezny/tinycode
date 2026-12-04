@@ -195,7 +195,7 @@ resp_tool "$S/resp_2" t1 read_file '{"path":"a.txt"}'
 resp_tool "$S/resp_3" t2 read_file '{"path":"a.txt","limit":5}'
 resp_tool "$S/resp_4" p2 answer '{"build":"true","test":"true"}'
 resp_tool "$S/resp_5" p3 answer '{"iterations":[{"title":"Play","covers":["r1"]}]}'
-resp_tool "$S/resp_6" p4 answer '{"environment":{"detail":"cc","done_when":"cc works"},"analysis":[{"detail":"look","done_when":"seen"}],"design":"[{\"detail\":\"pick\",\"done_when\":\"picked\"}]"}'
+resp_tool "$S/resp_6" p4 answer '{"environment":{"detail":"cc","done_when":"cc works"},"analysis":[{"title":"Look","detail":"look","done_when":"seen"},{"title":"More","detail":"again","done_when":"seen twice"}],"design":"[{\"detail\":\"pick\",\"done_when\":\"picked\"}]"}'
 start_mock "plan_budget = 1"
 run_tc --mode auto -p "/plan feature it should play"
 stop_mock
@@ -209,6 +209,8 @@ check "planlook: over the budget refused" has "$T/log/req_4.json" 'No more looku
 check "planlook: covers id normalised" has "$T/work/plans/look.json" '"covers":"R1"'
 check "planlook: one step given without a list" has "$T/work/plans/look.json" '"done_when":"cc works"'
 check "planlook: list sent as text accepted" has "$T/work/plans/look.json" '"done_when":"picked"'
+check "planlook: one step per phase asked for" has "$T/log/req_6.json" 'The ONE step of the phase'
+check "planlook: steps of a document phase folded into one" has "$T/work/plans/look.json" '"done_when":"seen; seen twice"'
 check "planlook: commands kept" has "$T/work/plans/look.json" '"check":"true"'
 check "planlook: no further request" [ ! -f "$T/log/req_7.json" ]
 
