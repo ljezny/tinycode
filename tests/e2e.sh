@@ -410,6 +410,19 @@ stop_mock
 check "planval: error returned" has "$T/log/req_2.json" 'has no done_when'
 check "planval: fixed plan saved" [ -f "$T/work/plans/x.json" ]
 
+# 19b. lists sent as text ("steps": "[...]") are read as lists; another type is named plainly
+setup planstr
+freeform
+resp_tool "$S/resp_1" p1 create_plan '{"title":"Y","steps":7}'
+resp_tool "$S/resp_2" p2 create_plan '{"title":"Y","steps":"[{\"title\":\"a\",\"done_when\":\"ok\"},{\"title\":\"b\",\"done_when\":\"ok2\"}]"}'
+resp_text "$S/resp_3" "saved"
+start_mock
+run_tc -p "/plan feature y"
+stop_mock
+check "planstr: wrong type named" has "$T/log/req_2.json" "'steps' must be a JSON array"
+check "planstr: list as text accepted" [ -f "$T/work/plans/y.json" ]
+check "planstr: both steps saved" has "$T/work/plans/y.json" '"title":"b"'
+
 # 20. approve in the REPL -> tinycode runs the plan step by step; the model works and reports
 yes() { resp_text "$S/resp_$1" "YES"; }
 setup planok

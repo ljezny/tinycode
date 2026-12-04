@@ -570,7 +570,51 @@ int agent_plan_load(agent_t *a, const char *path)
     return 0;
 }
 
+static json_value *run_create_plan_in(agent_t *a, const char *id, const json_value *input);
+
+/* Small models often send the lists of create_plan as text - "steps": "[{...}]". Read
+   such text as the list it spells, and say plainly when a list is something else. */
 static json_value *run_create_plan(agent_t *a, const char *id, const json_value *input)
+{
+    static const char *const LISTS[] = {"requirements", "steps", "iterations", "questions",
+                                        "commands", NULL};
+    json_value *in = input && input->type == JSON_OBJECT ? json_clone(input) : json_object();
+    json_value *res;
+    char bad[400] = "";
+    int i;
+    for (i = 0; LISTS[i]; i++) {
+        const json_value *v = json_get(in, LISTS[i]);
+        int want_obj = !strcmp(LISTS[i], "commands");
+        if (!v || v->type == JSON_NULL) continue;
+        if (v->type == JSON_STRING) {
+            char e[64];
+            json_value *p = json_parse(v->u.str.s, v->u.str.len, e, sizeof e);
+            if (p && p->type == (want_obj ? JSON_OBJECT : JSON_ARRAY)) {
+                json_set(in, LISTS[i], p);
+                continue;
+            }
+            json_free(p);
+        } else if (v->type == (want_obj ? JSON_OBJECT : JSON_ARRAY)) {
+            continue;
+        }
+        if (!bad[0])
+            snprintf(bad, sizeof bad, "'%s' must be a JSON %s, not %s. Send it as %s, not as "
+                     "text in quotes, and call create_plan again with the whole plan.",
+                     LISTS[i], want_obj ? "object" : "array",
+                     v->type == JSON_STRING ? "a string" : "that value",
+                     want_obj ? "{\"build\": \"...\"}" : "[{...}, {...}]");
+    }
+    if (bad[0]) {
+        json_free(in);
+        ui_tool_result(bad, 1);
+        return tool_result(id, bad, 1);
+    }
+    res = run_create_plan_in(a, id, in);
+    json_free(in);
+    return res;
+}
+
+static json_value *run_create_plan_in(agent_t *a, const char *id, const json_value *input)
 {
     char err[2048], name[160], msg[2400], jpath[1200];
     const char *fname = json_get_str(input, "filename", "");
