@@ -100,6 +100,8 @@ static const char *BUGFIX_TEMPLATE =
     "Fix a bug the classic way: reproduce it, find the root cause and every other place with\n"
     "the same defect, fix them, prove the fix with the same reproduction, keep a regression\n"
     "test and review the change. Requirements (optional): the expected behaviour.\n"
+    "While planning, state only the symptom and how to show it; do NOT search for the cause\n"
+    "now - the rootcause phase does that, after the reproduction has failed.\n"
     "Flags: `(run-fail)` a command must FAIL in this phase - it becomes the reproduction;\n"
     "`(repro)` the same reproduction command must now PASS; `(run)` a command must pass;\n"
     "`(readcode)` read every changed file; `(doc name: sections)`.\n"

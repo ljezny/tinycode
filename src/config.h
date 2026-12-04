@@ -35,6 +35,7 @@ typedef struct {
     int compact_at;
     int plan_remind;       /* (unused, kept so old configs load) */
     int plan_ask;          /* 1 = ask the user (approval, stuck steps, user checks); 0 = autonomous */
+    int plan_budget;       /* lookups (read/search/web) planning may use; 0 = no limit */
     int step_budget;       /* tool calls a plan step may use before the user is asked */
     int plan_look;         /* 1 = the model must look at the screenshot the self-test saves
                               (selftest.png); 0 for models that cannot see images */

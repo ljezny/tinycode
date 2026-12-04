@@ -101,6 +101,7 @@ void agent_update_tools(agent_t *a)
 void agent_set_plan_mode(agent_t *a, int on)
 {
     if (on && !a->plan_mode) a->plan_path[0] = 0;
+    if (on) a->plan_calls = 0;
     a->plan_mode = on ? 1 : 0;
     agent_update_tools(a);
 }
@@ -254,8 +255,10 @@ char *agent_system_prompt(agent_t *a)
     if (a->plan_mode && !a->plan_type[0]) {
         buf_printf(&b,
             "\n<plan_mode>\nPLAN MODE is active. Do not modify files or run commands; only "
-            "read-only tools are available.%s First decide what kind of work the request is "
-            "and call choose_plan_type with the best fitting type:\n", web_note);
+            "read-only tools are available.%s Planning does not solve the task: it only "
+            "decides how the work is organised. The request alone tells the kind of work - "
+            "call choose_plan_type now, before reading anything, with the best fitting type:\n",
+            web_note);
         tplan_types_catalogue(&b);
         buf_puts(&b, "Its template then appears here and you create the plan with "
                      "create_plan.\n</plan_mode>\n");
@@ -264,7 +267,12 @@ char *agent_system_prompt(agent_t *a)
         char *tmpl = tplan_template_for(a->plan_type, &src);
         buf_printf(&b,
             "\n<plan_mode>\nPLAN MODE is active (plan type: %s). Do not modify files or run "
-            "commands; only read-only tools are available.%s Explore what you need, then create "
+            "commands; only read-only tools are available.%s Planning does NOT solve the task: "
+            "do not look for the cause of a bug, do not design the solution, do not study the "
+            "code in depth - phases of the plan do that later, with tools that can run things. "
+            "Planning only turns the request into requirements and steps. Look at no more "
+            "than you need to name them - the project map above, the build and test commands "
+            "- and at most %d lookups; then create "
             "a structured plan by calling create_plan with a title, a short filename derived "
             "from the task, the requirements (id, text, testable acceptance criterion) if the "
             "template uses them, the steps of the non-iterative phases (each with a phase key "
@@ -278,7 +286,8 @@ char *agent_system_prompt(agent_t *a)
             "completely now: once the user approves, the plan is fixed and tinycode runs it "
             "step by step - steps cannot be added, changed or rewritten during execution. If something essential is unclear, put it into 'questions' - the user "
             "answers before planning continues. If the type does not fit after all, call "
-            "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type, web_note);
+            "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type, web_note,
+            a->cfg->plan_budget > 0 ? a->cfg->plan_budget : 99);
         buf_puts(&b, tmpl ? tmpl : "");
         buf_puts(&b,
             "</plan_template>\nThe user approves the plan in tinycode's approval prompt. "
@@ -866,6 +875,26 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     ui_tool_call(buf_str(&sum));
     buf_free(&sum);
 
+    /* planning organises the work, it does not do it: a few lookups, then the plan */
+    if (a->plan_mode && a->cfg->plan_budget > 0 && strcmp(name, "create_plan") &&
+        strcmp(name, "choose_plan_type") && strcmp(name, GOAL_TOOL_NAME)) {
+        int lim = a->plan_type[0] ? a->cfg->plan_budget : 2;
+        if (++a->plan_calls > lim) {
+            char m[700];
+            if (!a->plan_type[0])
+                snprintf(m, sizeof m, "Not now. Choose the kind of plan first: call "
+                         "choose_plan_type - the request itself tells the kind of work.");
+            else
+                snprintf(m, sizeof m, "Planning has looked at enough (%d lookups). It does not "
+                         "solve the task - no hunting for the cause, no designing the solution: "
+                         "the phases of the plan do that, with tools that can run things. Call "
+                         "create_plan now with what you know; what is unclear goes into "
+                         "'questions' or into a step of the plan.", lim);
+            ui_tool_result("planning budget used up - plan now", 1);
+            return tool_result(id, m, 1);
+        }
+    }
+
     if (strcmp(name, GOAL_TOOL_NAME) == 0) {
         const char *st = json_get_str(input, "status", "");
         const char *summary = json_get_str(input, "summary", "");
@@ -905,6 +934,7 @@ static json_value *run_tool(agent_t *a, const json_value *use)
             buf_free(&cat);
             return r;
         }
+        a->plan_calls = 0;
         tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);
         snprintf(m, sizeof m, "Plan type: %s. Its template is now in your instructions - follow "
                               "it and call create_plan.", canon);

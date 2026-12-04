@@ -174,6 +174,10 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   konverzace: tinycode ji před krokem smaže a začne znovu se zadáním a stavem plánu
   (zprávy z předchozích kroků, deník, aktuální krok). `keep` konverzaci nechává
   a další krok do ní jen připíše; `auto` a `fresh` se chovají stejně.
+- **`plan_budget = 10`:** kolik nahlédnutí (čtení, hledání, web) smí model použít při
+  přípravě plánu; před volbou typu plánu jen 2. Plánování úkol neřeší, jen ho rozdělí na
+  požadavky a kroky: příčinu chyby hledá až fáze plánu. Po vyčerpání dostane model pokyn
+  zavolat `create_plan`. `0` limit vypne.
 - **`step_budget = 25`:** kolik volání nástrojů smí krok plánu použít, než se tinycode
   zeptá uživatele (`0` = bez limitu). U kroků s příkazem je to počet volání, která
   nepohnula výsledkem příkazu.

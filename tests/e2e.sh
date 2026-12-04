@@ -187,6 +187,26 @@ check "outline: says what was not seen" has "$T/log/req_2.json" 'You have NOT se
 check "outline: definition by name" has "$T/log/req_3.json" 'sound()'
 check "outline: only that definition" hasnt "$T/log/req_3.json" 'filler 150'
 
+# 4d. planning has a lookup budget: it organises the work, it does not do it
+setup planlook
+echo "x" > "$T/work/a.txt"
+resp_tool "$S/resp_1" t1 read_file '{"path":"a.txt"}'
+resp_tool "$S/resp_2" t2 read_file '{"path":"a.txt","offset":1}'
+resp_tool "$S/resp_3" t3 read_file '{"path":"a.txt","limit":5}'
+resp_tool "$S/resp_4" t4 choose_plan_type '{"type":"bugfix"}'
+resp_tool "$S/resp_5" t5 read_file '{"path":"a.txt"}'
+resp_tool "$S/resp_6" t6 read_file '{"path":"a.txt","offset":1}'
+resp_tool "$S/resp_7" t7 read_file '{"path":"a.txt","limit":5}'
+resp_text "$S/resp_8" "Stopping."
+start_mock "plan_budget = 2"
+run_tc --mode auto -p "/plan it does not play, fix it"
+stop_mock
+check "planlook: told to plan, not to solve" has "$T/log/req_1.json" 'Planning does not solve the task'
+check "planlook: third lookup before the type refused" has "$T/log/req_4.json" 'Choose the kind of plan first'
+check "planlook: template says no cause hunting" has "$T/log/req_5.json" 'do NOT search for the cause'
+check "planlook: lookups counted again after the type" hasnt "$T/log/req_7.json" 'Planning has looked at enough'
+check "planlook: over the budget refused" has "$T/log/req_8.json" 'Planning has looked at enough (2 lookups)'
+
 # 5. /goal: continues until goal_status done
 setup goal
 resp_tool "$S/resp_1" g1 write_file '{"path":"g.txt","content":"goal"}'

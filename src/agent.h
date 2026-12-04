@@ -19,6 +19,7 @@ typedef struct {
     int goal_state;
     char *goal_summary;
     int plan_mode;            /* read-only planning mode */
+    int plan_calls;           /* lookups used in this planning round (plan_budget) */
     char plan_path[1024];     /* plan file (.json) written in this planning round */
     char *plan_task;          /* the request given to /plan */
     char plan_type[32];       /* chosen plan type ("" = the model chooses) */
