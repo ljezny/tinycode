@@ -309,6 +309,9 @@ char *llm_build_request(const profile_t *p, const llm_request *req)
         else if (req->think == LLM_THINK_ON && mt > 2048) /* budget must stay below max_tokens */
             buf_printf(&b, ",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":%d}",
                        mt / 2 < 1024 ? 1024 : mt / 2);
+        /* how hard to think: Ollama ignores budget_tokens and takes a level by name */
+        if (p->effort[0] && req->think != LLM_THINK_OFF)
+            buf_printf(&b, ",\"output_config\":{\"effort\":\"%s\"}", p->effort);
     }
     if (req->system && *req->system) {
         buf_puts(&b, ",\"system\":");

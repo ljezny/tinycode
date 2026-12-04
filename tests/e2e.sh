@@ -207,6 +207,15 @@ check "planlook: template says no cause hunting" has "$T/log/req_5.json" 'do NOT
 check "planlook: lookups counted again after the type" hasnt "$T/log/req_7.json" 'Planning has looked at enough'
 check "planlook: over the budget refused" has "$T/log/req_8.json" 'Planning has looked at enough (2 lookups)'
 
+# 4e. <profile>.effort is sent as output_config.effort
+setup effort
+resp_text "$S/resp_1" "Hi."
+start_mock "mock.effort = low"
+run_tc -p "hello"
+stop_mock
+check "effort: exit 0" [ "$RC" = 0 ]
+check "effort: sent" has "$T/log/req_1.json" '"output_config":{"effort":"low"}'
+
 # 5. /goal: continues until goal_status done
 setup goal
 resp_tool "$S/resp_1" g1 write_file '{"path":"g.txt","content":"goal"}'

@@ -120,6 +120,14 @@ int config_set(config_t *c, const char *key, const char *value)
                        sizeof p->context_source);
             if (!p->context_set) p->context_limit = 32768;
         }
+        else if (strcmp(field, "effort") == 0) {
+            const char *c;
+            for (c = value; *c; c++)
+                if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_'))
+                    return -1;
+            if (strlen(value) >= sizeof p->effort) return -1;
+            tc_strlcpy(p->effort, value, sizeof p->effort);
+        }
         else if (strcmp(field, "think") == 0) {
             if (strcmp(value, "model") && strcmp(value, "auto") && strcmp(value, "on") &&
                 strcmp(value, "off"))

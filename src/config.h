@@ -17,6 +17,7 @@ typedef struct {
     int detect_context;    /* ask an Ollama server (/api/ps, /api/show) for the limit */
     char context_source[24]; /* "default", "config", "server" */
     char detected_for[160];  /* model the server limit was detected for */
+    char effort[16];       /* thinking effort name sent as output_config.effort; "" = omit */
     char think[8];         /* "model" (default: omit), "auto", "on", "off" */
     double price_in;       /* USD per million input tokens */
     double price_out;      /* USD per million output tokens */

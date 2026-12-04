@@ -156,6 +156,11 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   nástroje. U běžných kol s nástroji je vypnuté. Po zacyklení nebo useknutí odpovědi
   je vypnuté vždy. Další hodnoty: `on`, `off` a `model` (výchozí: pole
   `thinking` se neposílá).
+- **`<profil>.effort = low`:** jak moc má model přemýšlet, když přemýšlí. Posílá se jako
+  `output_config.effort`. U Ollamy je to jediná páka na délku přemýšlení (`budget_tokens`
+  přijme, ale nedodržuje) a platné názvy určuje model: vypíše je
+  `curl <server>/api/show -d '{"model":"<model>"}'` v poli `thinking.values`
+  (například `low`, `medium`, `xhigh`). Bez nastavení platí výchozí úroveň modelu.
 - **`phase_tools = filter | hide | off`:** skupiny nástrojů podle fáze plánu ze šablony,
   `(tools: read, write, bash, web)`. Například prostředí má `read, bash` a implementace
   nemá webové nástroje. Výchozí `filter` posílá po celou dobu plánu **stejný seznam
