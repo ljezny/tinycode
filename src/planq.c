@@ -33,6 +33,11 @@ typedef struct {
     buf_t qa;                    /* questions answered by the user */
     buf_t decided;               /* what the earlier answers settled */
     char *project;               /* map of the project */
+    const char *what;            /* "planning" or "document": shown with every question */
+    const char *system;          /* system prompt of the questions */
+    const char *head;            /* start of every question instead of the request */
+    const char *groups;          /* tool groups the lookups may use */
+    int web;                     /* ...network tools too */
     int rc;                      /* why pq_ask gave up */
 } pq_t;
 
@@ -146,7 +151,8 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
         q->rc = -1;
         return NULL;
     }
-    tools = lookups > 0 ? tools_json_for(TOOLS_READONLY | TOOLS_NOWEB, "read") : json_array();
+    tools = lookups > 0 ? tools_json_for(TOOLS_READONLY | (q->web ? 0 : TOOLS_NOWEB), q->groups)
+                        : json_array();
     {
         json_value *t = json_object();
         json_set(t, "name", json_string("answer"));
@@ -156,11 +162,12 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
         json_push(tools, t);
     }
     buf_init(&u);
-    buf_printf(&u, "<request>\n%s\n</request>\n", a->plan_task ? a->plan_task : "");
+    if (q->head) buf_puts(&u, q->head);
+    else buf_printf(&u, "<request>\n%s\n</request>\n", a->plan_task ? a->plan_task : "");
     if (q->feedback && *q->feedback)
         buf_printf(&u, "<feedback>\nA plan was made for this request and the user wants it "
                        "changed:\n%s\n</feedback>\n", q->feedback);
-    if (a->plan_type[0])
+    if (!q->head && a->plan_type[0])
         buf_printf(&u, "<kind_of_work>\n%s: %s\n</kind_of_work>\n", a->plan_type, q->type_desc);
     if (material && *material) buf_puts(&u, material);
     if (q->qa.len)
@@ -175,7 +182,7 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
     }
     buf_free(&u);
 
-    ui_info("[planning: %s]", label);
+    ui_info("[%s: %s]", q->what, label);
     q->rc = -1;
     while (!answer && tries < PQ_TRIES) {
         llm_request req;
@@ -183,7 +190,7 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
         json_value *results = json_array(), *b;
         int rc, calls = 0;
         memset(&req, 0, sizeof req);
-        req.system = SYSTEM;
+        req.system = q->system;
         req.tools = tools;
         req.messages = msgs;
         req.think = think;
@@ -252,15 +259,14 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
                 tool_summary(name, in, &sum);
                 ui_tool_call(buf_str(&sum));
                 buf_free(&sum);
-                if (lookups <= 0 || !t || !t->readonly || t->network ||
-                    !tool_in_groups(name, "read")) {
+                if (lookups <= 0 || !t || !t->readonly || (t->network && !q->web) ||
+                    !tool_in_groups(name, q->groups)) {
                     buf_puts(&out, "That tool is not available for this question. Answer "
                                    "with the tool `answer`.");
                     tries++;
                 } else if (++used > lookups) {
-                    buf_printf(&out, "No more lookups (%d used). Planning does not study the "
-                                     "project - answer now with what you know, by calling "
-                                     "`answer`.", lookups);
+                    buf_printf(&out, "No more lookups (%d used). Answer now with what you "
+                                     "know, by calling `answer`.", lookups);
                     tries++;
                 } else {
                     tool_set_context(p->context_limit);
@@ -284,8 +290,8 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
         push_msg(msgs, "user", results);
     }
     if (!answer && q->rc != LLM_EINTR)
-        ui_error("planning stopped: the model did not answer the question '%s' in a usable "
-                 "form (%d attempts)", label, tries);
+        ui_error("%s stopped: the model did not answer the question '%s' in a usable "
+                 "form (%d attempts)", q->what, label, tries);
     json_free(msgs);
     json_free(tools);
     json_free(schema);
@@ -939,6 +945,9 @@ int planq_run(agent_t *a, const char *text)
 
     memset(&q, 0, sizeof q);
     q.a = a;
+    q.what = "planning";
+    q.system = SYSTEM;
+    q.groups = "read";
     buf_init(&q.qa);
     buf_init(&q.decided);
     if (a->plan_path[0] && a->plan_task && *a->plan_task && a->plan_type[0]) {
@@ -995,4 +1004,147 @@ out:
     buf_free(&q.qa);
     buf_free(&q.decided);
     return rc;
+}
+
+/* ---------------- documents of a phase ---------------- */
+
+static const char *DOC_SYSTEM =
+    "You are working inside tinycode, a coding agent that carries out a plan step by step. "
+    "The current step produces a working document. tinycode asks you for one section of "
+    "it at a time and puts the document together itself. You may first look at what the "
+    "section needs with the read-only tools (a few lookups), then answer by calling the "
+    "tool `answer` with the text of that one section. Write facts you have seen: names of "
+    "files, functions, commands, values. No heading, no introduction, no repetition of "
+    "other sections. Never answer in plain text and do not write any file yourself.";
+
+static int check_section(pq_t *q, json_value *ans, buf_t *err)
+{
+    const char *t = sget(ans, "text");
+    (void)q;
+    if (strlen(t) < 20)
+        buf_puts(err, "- 'text' is empty or too short: write the section, at least a "
+                      "sentence or a short list.\n");
+    return err->len ? -1 : 0;
+}
+
+int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph)
+{
+    pq_t q;
+    tplan_t *tp = a->tp;
+    char path[1100], sec[100], note[400] = "";
+    buf_t head, doc;
+    const char *p;
+    int k, nsec = 0, lookups, done = 0;
+
+    tplan_doc_path(tp, ph, path, sizeof path);
+    if (!path[0] || !ph->sections[0]) return -1;
+    for (p = ph->sections; *p; p++)
+        if (*p == ';') nsec++;
+    nsec++;
+    lookups = a->cfg->step_budget > 0 ? a->cfg->step_budget / nsec : 6;
+    if (lookups < 3) lookups = 3;
+    if (lookups > 8) lookups = 8;
+
+    memset(&q, 0, sizeof q);
+    q.a = a;
+    q.what = "document";
+    q.system = DOC_SYSTEM;
+    q.groups = ph->tools[0] ? ph->tools : NULL;
+    q.web = a->cfg->web_tools && (!ph->tools[0] || strstr(ph->tools, "web"));
+    buf_init(&q.qa);
+    buf_init(&q.decided);
+    buf_init(&head);
+    buf_init(&doc);
+    buf_printf(&head, "<task>\n%s\n</task>\n", tp->task ? tp->task : "");
+    if (tp->nreq) {
+        buf_puts(&head, "<requirements>\n");
+        for (k = 0; k < tp->nreq; k++)
+            buf_printf(&head, "- %s: %s (accepted when: %s)\n", tp->reqs[k].id,
+                       tp->reqs[k].text, tp->reqs[k].acceptance);
+        buf_puts(&head, "</requirements>\n");
+    }
+    {   /* what the earlier steps found out, and the documents written so far */
+        int any = 0;
+        for (k = 0; k < tp->n && &tp->steps[k] != s; k++) {
+            const step_t *e = &tp->steps[k];
+            if (e->status != STEP_DONE || !e->note || !*e->note) continue;
+            if (!any++) buf_puts(&head, "<earlier_steps>\n");
+            buf_printf(&head, "- %s: %.400s\n", e->title, e->note);
+        }
+        if (any) buf_puts(&head, "</earlier_steps>\n");
+        for (k = 0; k < tp->nphases && &tp->phases[k] != ph; k++) {
+            char dp[1100];
+            size_t len = 0;
+            char *t;
+            tplan_doc_path(tp, &tp->phases[k], dp, sizeof dp);
+            if (!dp[0] || !(t = tc_read_file(dp, &len))) continue;
+            buf_printf(&head, "<document path=\"%s\">\n", dp);
+            buf_append(&head, t, len > 6000 ? 6000 : len);
+            buf_puts(&head, len > 6000 ? "\n...\n</document>\n" : "\n</document>\n");
+            free(t);
+        }
+    }
+    q.project = project_map();
+    buf_printf(&head, "<project>\n%s</project>\n", q.project);
+    buf_printf(&head, "<current_step>\n%s - %s\n%s\n%s\n</current_step>\n", ph->title, ph->desc,
+               s->title, s->detail ? s->detail : "");
+    q.head = buf_str(&head);
+
+    buf_printf(&doc, "# %s: %s\n", ph->title, tp->title ? tp->title : "");
+    for (p = ph->sections; *p;) {
+        const char *semi = strchr(p, ';');
+        size_t n = semi ? (size_t)(semi - p) : strlen(p);
+        buf_t quest;
+        json_value *ans;
+        while (n && *p == ' ') { p++; n--; }
+        while (n && p[n - 1] == ' ') n--;
+        if (n >= sizeof sec) n = sizeof sec - 1;
+        memcpy(sec, p, n);
+        sec[n] = 0;
+        p = semi ? semi + 1 : p + strlen(p);
+        if (!sec[0]) continue;
+        buf_init(&quest);
+        buf_printf(&quest, "Write the section \"%s\" of the document \"%s\" (it has the "
+                           "sections: %s). Only this section. Look up what it needs first - "
+                           "at most %d lookups, each for a concrete thing - then answer.",
+                   sec, ph->title, ph->sections, lookups);
+        ans = pq_ask(&q, sec, NULL, buf_str(&quest),
+                     "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\","
+                     "\"description\":\"The text of this one section, in Markdown, without "
+                     "its heading\"}},\"required\":[\"text\"]}",
+                     lookups, check_section);
+        buf_free(&quest);
+        if (!ans) goto out;
+        buf_printf(&doc, "\n## %s\n\n%s\n", sec, sget(ans, "text"));
+        buf_printf(&q.decided, "## %s\n%s\n\n", sec, sget(ans, "text"));
+        if (!note[0] || !done) snprintf(note, sizeof note, "%.300s", sget(ans, "text"));
+        json_free(ans);
+        done++;
+    }
+    if (!done) goto out;
+    tc_mkdirs_for(path);
+    if (tc_write_file(path, buf_str(&doc), doc.len) != 0) {
+        ui_error("cannot write %s", path);
+        done = 0;
+        goto out;
+    }
+    ui_info("[document written: %s (%d sections)]", path, done);
+    {
+        char line[1300], err[600], full[800];
+        snprintf(line, sizeof line, "wrote %s", path);
+        tplan_log(tp, line);
+        snprintf(full, sizeof full, "document %s written by sections. %s", path, note);
+        if (tplan_update(tp, s->id, "done", full, err, sizeof err) != 0) {
+            ui_info("[step %d: %s]", s->id, err);
+            done = 0;
+        }
+    }
+out:
+    k = done ? 0 : (q.rc == LLM_EINTR ? LLM_EINTR : -1);
+    free(q.project);
+    buf_free(&q.qa);
+    buf_free(&q.decided);
+    buf_free(&head);
+    buf_free(&doc);
+    return k;
 }

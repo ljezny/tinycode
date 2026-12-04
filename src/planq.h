@@ -11,4 +11,10 @@
    run), LLM_EINTR interrupted, -1 error. */
 int planq_run(agent_t *a, const char *text);
 
+/* A step that ends a phase with a document: tinycode asks for the document section by
+   section (each in a small context, with a few read-only lookups), writes the file and
+   closes the step. 0 done, LLM_EINTR interrupted, -1 not done (the step then runs the
+   ordinary way). */
+int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph);
+
 #endif

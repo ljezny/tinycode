@@ -1051,14 +1051,14 @@ resp_tool "$S/resp_4" p3 answer '{"iterations":[{"title":"Addition","covers":["R
 resp_tool "$S/resp_5" p4 answer '{"environment":[{"title":"Check cc","done_when":"cc works"}],"analysis":[{"title":"Look around","done_when":"dir listed"}],"design":[{"title":"Pick files","done_when":"calc.c decided"}]}'
 resp_text "$S/resp_6" "cc 15"
 yes 7
-resp_text "$S/resp_8" "empty dir"
-yes 9
-resp_tool "$S/resp_10" d1 write_file '{"path":"plans/calc.analysis.md","content":"# Analysis\n\n## Current state\nEmpty directory, nothing to reuse.\n\n## Relevant files\nNone yet.\n\n## Constraints and risks\nOnly cc is available.\n"}'
-resp_text "$S/resp_11" "empty dir, see analysis doc"
-yes 12
-resp_tool "$S/resp_13" d2 write_file '{"path":"plans/calc.design.md","content":"# Design\n\n## Structure\nOne program.\n\n## Files\ncalc.c, Makefile\n\n## Interfaces\nmain(argc, argv)\n\n## Requirements coverage\nR1: calc.c main\n\n## Self-test\nStart: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout.\n"}'
-resp_text "$S/resp_14" "single calc.c"
-yes 15
+resp_tool "$S/resp_8" a1 answer '{"text":"Empty directory, nothing to reuse."}'
+resp_tool "$S/resp_9" a2 answer '{"text":"None yet, the folder is empty."}'
+resp_tool "$S/resp_10" a3 answer '{"text":"Only cc is available here."}'
+resp_tool "$S/resp_11" d1 answer '{"text":"One program, nothing else."}'
+resp_tool "$S/resp_12" d2 answer '{"text":"calc.c and a Makefile"}'
+resp_tool "$S/resp_13" d3 answer '{"text":"main(argc, argv) only"}'
+resp_tool "$S/resp_14" d4 answer '{"text":"R1: calc.c main function"}'
+resp_tool "$S/resp_15" d5 answer '{"text":"Start: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout."}'
 resp_tool "$S/resp_16" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
 resp_text "$S/resp_17" "written"
 yes 18
@@ -1081,8 +1081,12 @@ check "sdlc: commands asked for" has "$T/log/req_3.json" 'tinycode runs them'
 check "sdlc: the user is asked once" hasnt "$T/log/req_2.json" '"questions":{'
 check "sdlc: requirements shown" has "$T/out" 'R1'
 check "sdlc: step 1 given" has "$T/log/req_6.json" 'Do step 1 now: Check cc'
-check "sdlc: doc path in prompt" has "$T/log/req_8.json" 'produces the document plans/calc.analysis.md'
-check "sdlc: analysis doc demanded" has "$T/log/req_10.json" 'write its document first: exactly plans/calc.analysis.md (write_file, full path /'
+check "sdlc: document asked by sections" has "$T/log/req_8.json" 'Write the section \\"Current state\\"'
+check "sdlc: earlier sections carried on" has "$T/log/req_9.json" 'Empty directory, nothing to reuse'
+check "sdlc: each section in a fresh context" hasnt "$T/log/req_9.json" '"tool_use"'
+check "sdlc: design sees the analysis" has "$T/log/req_11.json" 'calc.analysis.md'
+check "sdlc: design document put together" has "$T/work/plans/calc.design.md" '## Requirements coverage'
+check "sdlc: analysis document put together" has "$T/work/plans/calc.analysis.md" '## Constraints and risks'
 check "sdlc: no checkpoint" hasnt "$T/log/req_13.json" 'CHECKPOINT'
 check "sdlc: no self-test step before the product" hasnt "$T/work/plans/calc.md" 'Write the self-test'
 check "sdlc: implementing comes right after the design" has "$T/log/req_16.json" 'CURRENT STEP 4: Implement: Addition'
@@ -1364,9 +1368,9 @@ yes 7
 resp_tool "$S/resp_8" b1 bash '{"command":"test -f fixed.txt"}'
 resp_text "$S/resp_9" "reproduced: exit 1"
 yes 10
-resp_tool "$S/resp_11" d2 write_file '{"path":"plans/missing.rootcause.md","content":"# RC\n## Root cause\nnobody creates it\n## All occurrences\nonly here\n## Fix strategy\ncreate it\n"}'
-resp_text "$S/resp_12" "never created"
-yes 13
+resp_tool "$S/resp_11" c1 answer '{"text":"nobody creates the file fixed.txt"}'
+resp_tool "$S/resp_12" c2 answer '{"text":"only here, nowhere else in the project"}'
+resp_tool "$S/resp_13" c3 answer '{"text":"create the file fixed.txt"}'
 resp_tool "$S/resp_14" w1 write_file '{"path":"fixed.txt","content":"ok"}'
 resp_text "$S/resp_15" "created"
 yes 16
@@ -1398,6 +1402,8 @@ check "bugfix: repro demanded before closing" has "$T/log/req_8.json" 'Step 2 is
 check "bugfix: repro saved" has "$T/work/plans/missing.json" '"repro":"test -f fixed.txt"'
 check "bugfix: repro must pass again" has "$T/log/req_20.json" 'exactly `test -f fixed.txt`'
 check "bugfix: review must read fix" has "$T/log/req_28.json" 'read_file these changed files first: fixed.txt'
+check "bugfix: root cause asked by sections" has "$T/log/req_12.json" 'Write the section \\"All occurrences\\"'
+check "bugfix: root cause document written" has "$T/work/plans/missing.rootcause.md" '## Fix strategy'
 check "bugfix: complete" has "$T/out" 'plan complete'
 check "bugfix: no extra requests" [ ! -f "$T/log/req_31.json" ]
 check "bugfix: type in json" has "$T/work/plans/missing.json" '"type":"bugfix"'

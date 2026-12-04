@@ -2215,6 +2215,20 @@ static int exec_step(agent_t *a, step_t *s, int clear, const char *user)
     ui_info("[plan %d/%d - step %d: %s]", tplan_done_count(a->tp), a->tp->n, s->id, s->title);
     agent_update_tools(a);
     if (tplan_is_verify_step(a->tp, s)) return exec_verify(a, s, clear, user);
+    /* a phase that ends with a document and needs nothing run: the document is asked for
+       section by section instead of leaving the model to study and write on its own */
+    if (ph && ph->doc[0] && ph->sections[0] && !ph->runfail && !ph->run && !ph->repro &&
+        !has_check && !(user && *user) && !s->stage[0] &&
+        (s + 1 >= a->tp->steps + a->tp->n || strcmp(s[1].phase, s->phase) != 0)) {
+        int r = planq_doc_step(a, s, ph);
+        if (r == 0) {
+            agent_plan_changed(a);
+            return EX_OK;
+        }
+        if (r == LLM_EINTR) return LLM_EINTR;
+        ui_info("[step %d: the document was not finished that way - the step runs the "
+                "ordinary way]", s->id);
+    }
 
     stcmd[0] = 0;
     buf_init(&extra);
