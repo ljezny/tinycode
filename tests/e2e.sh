@@ -190,22 +190,27 @@ check "outline: only that definition" hasnt "$T/log/req_3.json" 'filler 150'
 # 4d. planning has a lookup budget: it organises the work, it does not do it
 setup planlook
 echo "x" > "$T/work/a.txt"
-resp_tool "$S/resp_1" t1 read_file '{"path":"a.txt"}'
-resp_tool "$S/resp_2" t2 read_file '{"path":"a.txt","offset":1}'
-resp_tool "$S/resp_3" t3 read_file '{"path":"a.txt","limit":5}'
-resp_tool "$S/resp_4" t4 choose_plan_type '{"type":"bugfix"}'
-resp_tool "$S/resp_5" t5 read_file '{"path":"a.txt"}'
-resp_tool "$S/resp_6" t6 read_file '{"path":"a.txt","offset":1}'
-resp_tool "$S/resp_7" t7 read_file '{"path":"a.txt","limit":5}'
-resp_text "$S/resp_8" "Stopping."
-start_mock "plan_budget = 2"
-run_tc --mode auto -p "/plan it does not play, fix it"
+resp_tool "$S/resp_1" p1 answer '{"title":"Look","requirements":[{"text":"it plays","acceptance":"./play prints ok"}]}'
+resp_tool "$S/resp_2" t1 read_file '{"path":"a.txt"}'
+resp_tool "$S/resp_3" t2 read_file '{"path":"a.txt","limit":5}'
+resp_tool "$S/resp_4" p2 answer '{"build":"true","test":"true"}'
+resp_tool "$S/resp_5" p3 answer '{"iterations":[{"title":"Play","covers":["r1"]}]}'
+resp_tool "$S/resp_6" p4 answer '{"environment":{"detail":"cc","done_when":"cc works"},"analysis":[{"detail":"look","done_when":"seen"}],"design":"[{\"detail\":\"pick\",\"done_when\":\"picked\"}]"}'
+start_mock "plan_budget = 1"
+run_tc --mode auto -p "/plan feature it should play"
 stop_mock
-check "planlook: told to plan, not to solve" has "$T/log/req_1.json" 'Planning does not solve the task'
-check "planlook: third lookup before the type refused" has "$T/log/req_4.json" 'Choose the kind of plan first'
-check "planlook: template says no cause hunting" has "$T/log/req_5.json" 'do NOT search for the cause'
-check "planlook: lookups counted again after the type" hasnt "$T/log/req_7.json" 'Planning has looked at enough'
-check "planlook: over the budget refused" has "$T/log/req_8.json" 'Planning has looked at enough (2 lookups)'
+check "planlook: told to plan, not to solve" has "$T/log/req_1.json" 'Do not solve the task'
+check "planlook: only the form is offered" hasnt "$T/log/req_1.json" '"name":"read_file"'
+check "planlook: one question, fresh context" hasnt "$T/log/req_2.json" 'Write down the requirements'
+check "planlook: earlier answers carried on" has "$T/log/req_2.json" 'R1: it plays'
+check "planlook: lookups offered for the commands" has "$T/log/req_2.json" '"name":"read_file"'
+check "planlook: no bash while planning" hasnt "$T/log/req_2.json" '"name":"bash"'
+check "planlook: over the budget refused" has "$T/log/req_4.json" 'No more lookups (1 used)'
+check "planlook: covers id normalised" has "$T/work/plans/look.json" '"covers":"R1"'
+check "planlook: one step given without a list" has "$T/work/plans/look.json" '"done_when":"cc works"'
+check "planlook: list sent as text accepted" has "$T/work/plans/look.json" '"done_when":"picked"'
+check "planlook: commands kept" has "$T/work/plans/look.json" '"check":"true"'
+check "planlook: no further request" [ ! -f "$T/log/req_7.json" ]
 
 # 4e. <profile>.effort is sent as output_config.effort
 setup effort
@@ -379,7 +384,7 @@ STEPS='[{"title":"Environment check","detail":"check cc","done_when":"cc --versi
 # 18. /plan feature in -p mode: structured plan saved as JSON + Markdown, not executed
 setup plan
 freeform
-resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Tetris in C\",\"filename\":\"tetris-in-c\",\"steps\":$STEPS}"
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"Tetris in C\",\"steps\":$STEPS}"
 resp_text "$S/resp_2" "Plan saved."
 start_mock
 run_tc -p "/plan feature naprogramuj tetris"
@@ -389,37 +394,34 @@ check "plan: json file" [ -f "$T/work/plans/tetris-in-c.json" ]
 check "plan: md file" has "$T/work/plans/tetris-in-c.md" '\[ \] \*\*1. Environment check\*\*'
 check "plan: json has steps" has "$T/work/plans/tetris-in-c.json" '"done_when":"a.txt exists","status":"pending"'
 check "plan: task stored" has "$T/work/plans/tetris-in-c.json" '"task":"naprogramuj tetris"'
-check "plan: template in prompt" has "$T/log/req_1.json" '<plan_template>'
-check "plan: create_plan offered" has "$T/log/req_1.json" '"name":"create_plan"'
+check "plan: the form is offered" has "$T/log/req_1.json" '"name":"answer"'
 check "plan: no write tools offered" hasnt "$T/log/req_1.json" '"name":"write_file"'
 check "plan: no bash offered" hasnt "$T/log/req_1.json" '"name":"bash"'
-check "plan: web research allowed" has "$T/log/req_1.json" 'Web research is allowed'
-check "plan: web_fetch offered" has "$T/log/req_1.json" '"name":"web_fetch"'
-check "plan: not executed non-interactively" has "$T/log/req_2.json" 'it is not executed now'
+check "plan: not executed non-interactively" has "$T/err" 'the plan is not executed now'
 check "plan: checklist shown" has "$T/err" 'Tetris in C  \[0/2\]'
 
 # 19. create_plan is validated (missing done_when -> error, model fixes it)
 setup planval
 freeform
-resp_tool "$S/resp_1" p1 create_plan '{"title":"X","steps":[{"title":"a","done_when":"ok"},{"title":"b"}]}'
-resp_tool "$S/resp_2" p2 create_plan '{"title":"X","steps":[{"title":"a","done_when":"ok"},{"title":"b","done_when":"ok2"}]}'
+resp_tool "$S/resp_1" p1 answer '{"title":"X","steps":[{"title":"a","done_when":"ok"},{"title":"b"}]}'
+resp_tool "$S/resp_2" p2 answer '{"title":"X","steps":[{"title":"a","done_when":"ok"},{"title":"b","done_when":"ok2"}]}'
 resp_text "$S/resp_3" "saved"
 start_mock
 run_tc -p "/plan feature x"
 stop_mock
-check "planval: error returned" has "$T/log/req_2.json" 'has no done_when'
+check "planval: error returned" has "$T/log/req_2.json" "has no 'done_when'"
 check "planval: fixed plan saved" [ -f "$T/work/plans/x.json" ]
 
 # 19b. lists sent as text ("steps": "[...]") are read as lists; another type is named plainly
 setup planstr
 freeform
-resp_tool "$S/resp_1" p1 create_plan '{"title":"Y","steps":7}'
-resp_tool "$S/resp_2" p2 create_plan '{"title":"Y","steps":"[{\"title\":\"a\",\"done_when\":\"ok\"},{\"title\":\"b\",\"done_when\":\"ok2\"}]"}'
+resp_tool "$S/resp_1" p1 answer '{"title":"Y","steps":7}'
+resp_tool "$S/resp_2" p2 answer '{"title":"Y","steps":"[{\"title\":\"a\",\"done_when\":\"ok\"},{\"title\":\"b\",\"done_when\":\"ok2\"}]"}'
 resp_text "$S/resp_3" "saved"
 start_mock
 run_tc -p "/plan feature y"
 stop_mock
-check "planstr: wrong type named" has "$T/log/req_2.json" "'steps' must be a JSON array"
+check "planstr: wrong type named" has "$T/log/req_2.json" "'steps' must be a list with at least 2 steps"
 check "planstr: list as text accepted" [ -f "$T/work/plans/y.json" ]
 check "planstr: both steps saved" has "$T/work/plans/y.json" '"title":"b"'
 
@@ -427,7 +429,7 @@ check "planstr: both steps saved" has "$T/work/plans/y.json" '"title":"b"'
 yes() { resp_text "$S/resp_$1" "YES"; }
 setup planok
 freeform
-resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Make files\",\"filename\":\"make-files\",\"steps\":$STEPS}"
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"Make files\",\"filename\":\"make-files\",\"steps\":$STEPS}"
 resp_tool "$S/resp_2" b1 bash '{"command":"echo checked"}'
 resp_text "$S/resp_3" "cc ran fine"
 yes 4
@@ -538,8 +540,8 @@ check "stepcycle: no fifth request" [ ! -f "$T/log/req_5.json" ]
 # 21a3. autonomous run (plan_ask = 0, the default): questions only while the plan is prepared
 setup autoplan
 freeform
-resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Make files\",\"filename\":\"make-files\",\"questions\":[\"Which files?\"],\"steps\":$STEPS}"
-resp_tool "$S/resp_2" p2 create_plan "{\"title\":\"Make files\",\"filename\":\"make-files\",\"steps\":$STEPS}"
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"Make files\",\"filename\":\"make-files\",\"questions\":[\"Which files?\"],\"steps\":$STEPS}"
+resp_tool "$S/resp_2" p2 answer "{\"title\":\"Make files\",\"filename\":\"make-files\",\"steps\":$STEPS}"
 resp_text "$S/resp_3" "cc ran fine"
 yes 4
 resp_text "$S/resp_5" "a.txt written"
@@ -670,17 +672,17 @@ check "planask: plan completes" has "$T/out" 'plan complete'
 # 21d. rejected with feedback -> revised plan overwrites the same file
 setup planfb
 freeform
-resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"First\",\"filename\":\"first-name\",\"steps\":$STEPS}"
-resp_tool "$S/resp_2" p2 create_plan "{\"title\":\"Revised\",\"filename\":\"other-name\",\"steps\":$STEPS}"
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"First\",\"steps\":$STEPS}"
+resp_tool "$S/resp_2" p2 answer "{\"title\":\"Revised\",\"steps\":$STEPS}"
 resp_text "$S/resp_3" "OK, stopping."
 start_mock
 run_tc_stdin '/plan feature do x\nn\nmake it shorter\nn\n\n/exit\n'
 stop_mock
 check "planfb: feedback sent" has "$T/log/req_2.json" 'make it shorter'
-check "planfb: still in plan mode" has "$T/log/req_2.json" 'PLAN MODE is active'
-check "planfb: revision overwrote same file" has "$T/work/plans/first-name.json" '"title":"Revised"'
-check "planfb: no second file" [ ! -f "$T/work/plans/other-name.json" ]
-check "planfb: not approved message" has "$T/log/req_3.json" 'did not approve the plan and gave no feedback'
+check "planfb: given as feedback" has "$T/log/req_2.json" 'the user wants it changed'
+check "planfb: revision overwrote same file" has "$T/work/plans/first.json" '"title":"Revised"'
+check "planfb: no second file" [ ! -f "$T/work/plans/revised.json" ]
+check "planfb: not approved message" has "$T/out" 'not approved - the plan stays'
 
 # 21e. /todo manual edits and /plan template
 setup todo
@@ -731,9 +733,10 @@ run_tc_stdin '/plan load s\n/plan task spust appku\n/exit\n'
 stop_mock
 check "planaside: old plan set aside" has "$T/out" 'set aside - /plan resume s continues it'
 check "planaside: plan mode has no ask_user" hasnt "$T/log/req_1.json" '"name":"ask_user","description"'
-check "planaside: plan mode has create_plan" has "$T/log/req_1.json" '"name":"create_plan","description"'
-check "planaside: old step tools blocked" has "$T/log/req_2.json" 'preparing a NEW plan'
-check "planaside: bash hint in plan mode" has "$T/log/req_3.json" 'Put this action into a step of the plan'
+check "planaside: plan mode has the form" has "$T/log/req_1.json" '"name":"answer","description"'
+check "planaside: old step tools blocked" has "$T/log/req_2.json" 'not available for this question'
+check "planaside: bash not run while planning" has "$T/log/req_3.json" 'not available for this question'
+check "planaside: plain text is not an answer" has "$T/err" 'did not answer the question'
 
 # 21g. what only a person can judge: user_check on a step, manual requirements
 setup planuser
@@ -971,13 +974,19 @@ check "loop: final answer" has "$T/out" 'Acting now.'
 
 # 26. plain "ano" in plan mode becomes an explicit exit_plan_mode instruction
 setup planyes
-resp_text "$S/resp_1" "Here is my plan: 1. do x. Shall I proceed?"
-resp_text "$S/resp_2" "ok"
+freeform
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"Do x\",\"steps\":$STEPS}"
+resp_text "$S/resp_2" "checked"
+yes 3
+resp_text "$S/resp_4" "created"
+yes 5
 start_mock
-run_tc_stdin '/plan feature do x\nano\n/exit\n'
+run_tc_stdin '/plan feature do x\nn\n\nano\n/exit\n'
 stop_mock
-check "planyes: approval hint" has "$T/log/req_2.json" 'Call create_plan now'
-check "planyes: no hint outside plan" hasnt "$T/log/req_1.json" 'Call create_plan now'
+check "planyes: left unapproved first" has "$T/out" 'not approved - the plan stays'
+check "planyes: a plain yes runs the saved plan" has "$T/out" 'plan approved - executing'
+check "planyes: step 1 given" has "$T/log/req_2.json" 'Do step 1 now: Environment check'
+check "planyes: plan completes" has "$T/out" 'plan complete'
 
 # 27. context size detected from the server (/api/ps), auto-compact at threshold
 setup ctx
@@ -1008,7 +1017,7 @@ check "ctxcfg: config limit shown" has "$T/out" '50k tokens (config)'
 # 29. plan without a usable filename is named after its title
 setup planhead
 freeform
-resp_tool "$S/resp_1" p1 create_plan "{\"filename\":\".md\",\"title\":\"Dice STL Generator\",\"steps\":$STEPS}"
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"Dice STL Generator\",\"steps\":$STEPS}"
 resp_text "$S/resp_2" "saved"
 start_mock
 run_tc -p "/plan feature dice"
@@ -1019,15 +1028,15 @@ check "planhead: named from title" [ -f "$T/work/plans/dice-stl-generator.json" 
 setup phases
 mkdir -p "$T/home/.tinycode"
 printf '## Phases\n- environment: Environment check - tools\n- analysis: Analysis of the current state - inspect\n- design: Solution design - decide\n- implementation: Implementation - code\n- build: Build - build\n- tests: Tests - test\n- docs?: Documentation - readme\n' > "$T/home/.tinycode/plan-template.md"
-resp_tool "$S/resp_1" p1 create_plan '{"title":"Tetris","steps":[{"phase":"environment","title":"Check cc","done_when":"cc works"},{"phase":"implementation","title":"Code","done_when":"builds"}]}'
-FULL='{"title":"Tetris","filename":"tetris","steps":[{"phase":"environment","title":"Check cc","done_when":"cc works"},{"phase":"analysis","title":"Look at dir","done_when":"listed"},{"phase":"design","title":"Pick files","done_when":"decided"},{"phase":"implementation","title":"Code","done_when":"compiles"},{"phase":"build","title":"make","done_when":"make ok"},{"phase":"tests","title":"Tests","done_when":"tests pass"},{"phase":"docs","title":"README","done_when":"README exists"}]}'
-resp_tool "$S/resp_2" p2 create_plan "$FULL"
+resp_tool "$S/resp_1" p1 answer '{"title":"Tetris","environment":[{"title":"Check cc","done_when":"cc works"}],"implementation":[{"title":"Code","done_when":"builds"}]}'
+resp_tool "$S/resp_2" p2 answer '{"title":"Tetris","environment":[{"title":"Check cc","done_when":"cc works"}],"analysis":[{"title":"Look at dir","done_when":"listed"}],"design":[{"done_when":"decided"}],"implementation":[{"title":"Code","done_when":"compiles"}],"build":[{"title":"make","done_when":"make ok"}],"tests":[{"title":"Tests","done_when":"tests pass"}],"docs":[{"title":"README","done_when":"README exists"}]}'
 resp_text "$S/resp_3" "saved"
 start_mock
 run_tc -p "/plan feature tetris"
 stop_mock
 check "phases: template phases in prompt" has "$T/log/req_1.json" 'analysis: Analysis of the current state'
-check "phases: missing phase rejected" has "$T/log/req_2.json" 'step for the required phase \\"analysis\\"'
+check "phases: missing phase rejected" has "$T/log/req_2.json" "'analysis' (Analysis of the current state) is missing"
+check "phases: step named after its phase" has "$T/work/plans/tetris.json" '"title":"Solution design"'
 check "phases: plan saved" [ -f "$T/work/plans/tetris.json" ]
 check "phases: md grouped by phase" has "$T/work/plans/tetris.md" '## Solution design'
 check "phases: json keeps phase" has "$T/work/plans/tetris.json" '"phase":"build"'
@@ -1035,59 +1044,60 @@ check "phases: checklist grouped" has "$T/err" 'Analysis of the current state'
 
 # 30b. SDLC default template: questions, requirements, docs, iterations, gates, verification
 setup sdlc
-REQ='"requirements":[{"id":"R1","text":"adds two numbers","acceptance":"./calc 2 + 3 prints 5"}]'
-PREP='"steps":[{"phase":"environment","title":"Check cc","done_when":"cc works"},{"phase":"analysis","title":"Look around","done_when":"dir listed"},{"phase":"design","title":"Pick files","done_when":"calc.c decided"}]'
-resp_tool "$S/resp_1" q1 create_plan '{"title":"Calc","questions":["Support decimals?"]}'
-resp_tool "$S/resp_2" p1 create_plan "{\"title\":\"Calc\",\"filename\":\"calc\",$REQ,\"commands\":{\"build\":\"true\",\"test\":\"test -f calc.c\"},$PREP,\"iterations\":[{\"title\":\"Addition\",\"covers\":[\"R1\"],\"detail\":\"calc.c\",\"test\":\"./calc 2 + 3\"}]}"
-resp_text "$S/resp_3" "cc 15"
-yes 4
-resp_text "$S/resp_5" "empty dir"
-yes 6
-resp_tool "$S/resp_7" d1 write_file '{"path":"plans/calc.analysis.md","content":"# Analysis\n\n## Current state\nEmpty directory, nothing to reuse.\n\n## Relevant files\nNone yet.\n\n## Constraints and risks\nOnly cc is available.\n"}'
-resp_text "$S/resp_8" "empty dir, see analysis doc"
+resp_tool "$S/resp_1" q1 answer '{"title":"Calc","questions":["Support decimals?"],"requirements":[{"text":"adds","acceptance":"prints 5"}]}'
+resp_tool "$S/resp_2" p1 answer '{"title":"Calc","requirements":[{"text":"adds two numbers","acceptance":"./calc 2 + 3 prints 5"}]}'
+resp_tool "$S/resp_3" p2 answer '{"build":"true","test":"test -f calc.c"}'
+resp_tool "$S/resp_4" p3 answer '{"iterations":[{"title":"Addition","covers":["R1"],"detail":"calc.c","test":"./calc 2 + 3"}]}'
+resp_tool "$S/resp_5" p4 answer '{"environment":[{"title":"Check cc","done_when":"cc works"}],"analysis":[{"title":"Look around","done_when":"dir listed"}],"design":[{"title":"Pick files","done_when":"calc.c decided"}]}'
+resp_text "$S/resp_6" "cc 15"
+yes 7
+resp_text "$S/resp_8" "empty dir"
 yes 9
-resp_tool "$S/resp_10" d2 write_file '{"path":"plans/calc.design.md","content":"# Design\n\n## Structure\nOne program.\n\n## Files\ncalc.c, Makefile\n\n## Interfaces\nmain(argc, argv)\n\n## Requirements coverage\nR1: calc.c main\n\n## Self-test\nStart: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout.\n"}'
-resp_text "$S/resp_11" "single calc.c"
+resp_tool "$S/resp_10" d1 write_file '{"path":"plans/calc.analysis.md","content":"# Analysis\n\n## Current state\nEmpty directory, nothing to reuse.\n\n## Relevant files\nNone yet.\n\n## Constraints and risks\nOnly cc is available.\n"}'
+resp_text "$S/resp_11" "empty dir, see analysis doc"
 yes 12
-resp_tool "$S/resp_13" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
-resp_text "$S/resp_14" "written"
+resp_tool "$S/resp_13" d2 write_file '{"path":"plans/calc.design.md","content":"# Design\n\n## Structure\nOne program.\n\n## Files\ncalc.c, Makefile\n\n## Interfaces\nmain(argc, argv)\n\n## Requirements coverage\nR1: calc.c main\n\n## Self-test\nStart: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout.\n"}'
+resp_text "$S/resp_14" "single calc.c"
 yes 15
-resp_text "$S/resp_16" "tests ok"
-resp_tool "$S/resp_17" s1 write_file '{"path":"selftest.sh","content":"if test -f calc.c; then echo \"R1 PASS\"; else echo \"R1 FAIL: calc.c is missing\"; fi\n"}'
-resp_tool "$S/resp_18" s2 step_done '{"report":"tests ok, selftest.sh starts the program","check":"sh selftest.sh"}'
-resp_text "$S/resp_19" "reviewed"
-yes 20
-resp_tool "$S/resp_21" r1 read_file '{"path":"calc.c"}'
-resp_tool "$S/resp_22" r2 read_file '{"path":"selftest.sh"}'
-resp_text "$S/resp_23" "no issues"
-yes 24
+resp_tool "$S/resp_16" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
+resp_text "$S/resp_17" "written"
+yes 18
+resp_text "$S/resp_19" "tests ok"
+resp_tool "$S/resp_20" s1 write_file '{"path":"selftest.sh","content":"if test -f calc.c; then echo \"R1 PASS\"; else echo \"R1 FAIL: calc.c is missing\"; fi\n"}'
+resp_tool "$S/resp_21" s2 step_done '{"report":"tests ok, selftest.sh starts the program","check":"sh selftest.sh"}'
+resp_text "$S/resp_22" "reviewed"
+yes 23
+resp_tool "$S/resp_24" r1 read_file '{"path":"calc.c"}'
+resp_tool "$S/resp_25" r2 read_file '{"path":"selftest.sh"}'
+resp_text "$S/resp_26" "no issues"
+yes 27
 start_mock "mode = auto"
 run_tc_stdin '/plan feature kalkulacka\nno decimals\ny\n/exit\n'
 stop_mock
 check "sdlc: question asked" has "$T/out" 'Q1: Support decimals?'
 check "sdlc: answer sent" has "$T/log/req_2.json" 'A: no decimals'
-check "sdlc: template is SDLC" has "$T/log/req_1.json" 'iterations: Iterations'
-check "sdlc: commands explained" has "$T/log/req_1.json" 'tinycode runs them'
+check "sdlc: stages named with the iterations" has "$T/log/req_4.json" 'Implement -> Build -> Test -> Code review'
+check "sdlc: commands asked for" has "$T/log/req_3.json" 'tinycode runs them'
+check "sdlc: the user is asked once" hasnt "$T/log/req_2.json" '"questions":{'
 check "sdlc: requirements shown" has "$T/out" 'R1'
-check "sdlc: step 1 given" has "$T/log/req_3.json" 'Do step 1 now: Check cc'
-check "sdlc: doc path in prompt" has "$T/log/req_5.json" 'produces the document plans/calc.analysis.md'
-check "sdlc: analysis doc demanded" has "$T/log/req_7.json" 'write its document first: exactly plans/calc.analysis.md (write_file, full path /'
-check "sdlc: no checkpoint" hasnt "$T/log/req_10.json" 'CHECKPOINT'
-check "sdlc: self-test explained in the template" has "$T/log/req_1.json" 'written together with the product, never before it'
+check "sdlc: step 1 given" has "$T/log/req_6.json" 'Do step 1 now: Check cc'
+check "sdlc: doc path in prompt" has "$T/log/req_8.json" 'produces the document plans/calc.analysis.md'
+check "sdlc: analysis doc demanded" has "$T/log/req_10.json" 'write its document first: exactly plans/calc.analysis.md (write_file, full path /'
+check "sdlc: no checkpoint" hasnt "$T/log/req_13.json" 'CHECKPOINT'
 check "sdlc: no self-test step before the product" hasnt "$T/work/plans/calc.md" 'Write the self-test'
-check "sdlc: implementing comes right after the design" has "$T/log/req_13.json" 'CURRENT STEP 4: Implement: Addition'
-check "sdlc: self-test explained in the test step" has "$T/log/req_16.json" 'Self-test: the product exists now'
-check "sdlc: self-test demanded in the test step" has "$T/log/req_17.json" 'the product has no self-test yet'
+check "sdlc: implementing comes right after the design" has "$T/log/req_16.json" 'CURRENT STEP 4: Implement: Addition'
+check "sdlc: self-test explained in the test step" has "$T/log/req_19.json" 'Self-test: the product exists now'
+check "sdlc: self-test demanded in the test step" has "$T/log/req_20.json" 'the product has no self-test yet'
 check "sdlc: self-test run when reported" has "$T/out" 'check(sh selftest.sh)'
 check "sdlc: self-test command kept" has "$T/work/plans/calc.json" '"selftest":"sh selftest.sh"'
-check "sdlc: self-test shown to later steps" has "$T/log/req_19.json" 'Self-test of the product: `sh selftest.sh`'
-check "sdlc: docs listed in journal" has "$T/log/req_13.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
+check "sdlc: self-test shown to later steps" has "$T/log/req_22.json" 'Self-test of the product: `sh selftest.sh`'
+check "sdlc: docs listed in journal" has "$T/log/req_16.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
 check "sdlc: build run by tinycode, no model call" has "$T/work/plans/calc.json" '"note":"tinycode ran `true`: exit 0"'
-check "sdlc: test command announced" has "$T/log/req_16.json" 'tinycode itself runs `test -f calc.c`'
+check "sdlc: test command announced" has "$T/log/req_19.json" 'tinycode itself runs `test -f calc.c`'
 check "sdlc: test command run" has "$T/work/plans/calc.json" 'ran `test -f calc.c` -> exit 0'
-check "sdlc: self-test announced in the test step" has "$T/log/req_16.json" 'it must print PASS for R1'
-check "sdlc: review refers to design" has "$T/log/req_19.json" 'Check the code against the design in plans/calc.design.md'
-check "sdlc: review needs reading" has "$T/log/req_21.json" 'read_file these files'
+check "sdlc: self-test announced in the test step" has "$T/log/req_19.json" 'it must print PASS for R1'
+check "sdlc: review refers to design" has "$T/log/req_22.json" 'Check the code against the design in plans/calc.design.md'
+check "sdlc: review needs reading" has "$T/log/req_24.json" 'read_file these files'
 check "sdlc: requirement verified by the self-test" has "$T/out" 'requirement R1 verified by the self-test'
 check "sdlc: requirement verified" has "$T/work/plans/calc.json" '"status":"verified","evidence":"self-test `sh selftest.sh` reports R1 PASS"'
 check "sdlc: md iteration header" has "$T/work/plans/calc.md" '### Iteration 1: Addition (R1)'
@@ -1096,8 +1106,8 @@ check "sdlc: md links docs" has "$T/work/plans/calc.md" '\[calc.design.md\](calc
 check "sdlc: md shows the check" has "$T/work/plans/calc.md" 'Check (run by tinycode): `true`'
 check "sdlc: complete" has "$T/out" 'plan complete'
 check "sdlc: md shows the self-test" has "$T/work/plans/calc.md" 'Self-test (run by tinycode): `sh selftest.sh`'
-check "sdlc: review reads the self-test too" has "$T/log/req_21.json" 'selftest.sh'
-check "sdlc: no model call for the verification" [ ! -f "$T/log/req_25.json" ]
+check "sdlc: review reads the self-test too" has "$T/log/req_24.json" 'selftest.sh'
+check "sdlc: no model call for the verification" [ ! -f "$T/log/req_28.json" ]
 
 # 30c. self-test in the test stage of the iterations: written with the product; a PASS for
 # a requirement of an iteration that has not run yet is refused
@@ -1326,73 +1336,75 @@ check "webcfg: switched off" hasnt "$T/log/req_2.json" '"name":"web_fetch"'
 
 # 39. the model chooses the plan type itself
 setup ptype
-resp_tool "$S/resp_1" p0 create_plan '{"title":"x","steps":[{"title":"a","done_when":"b"},{"title":"c","done_when":"d"}]}'
-resp_tool "$S/resp_2" t1 choose_plan_type '{"type":"research","reason":"a question to answer"}'
-resp_tool "$S/resp_3" p1 create_plan '{"title":"TLS libs","filename":"tls-libs","requirements":[{"id":"Q1","text":"Which TLS lib fits PPC?","acceptance":"a named library with reasons"}],"steps":[{"phase":"scope","title":"Scope","done_when":"written"},{"phase":"sources","title":"Find","done_when":"3 sources"},{"phase":"analysis","title":"Compare","done_when":"compared"},{"phase":"report","title":"Report","done_when":"REPORT.md"}]}'
-resp_text "$S/resp_4" "saved"
+resp_tool "$S/resp_1" t0 answer '{"type":"nonsense"}'
+resp_tool "$S/resp_2" t1 answer '{"type":"research"}'
+resp_tool "$S/resp_3" p1 answer '{"title":"TLS libs","requirements":[{"text":"Which TLS lib fits PPC?","acceptance":"a named library with reasons"}]}'
+resp_tool "$S/resp_4" p2 answer '{"scope":[{"done_when":"written"}],"sources":[{"title":"Find","done_when":"3 sources"}],"analysis":[{"title":"Compare","done_when":"compared"}],"report":[{"title":"Report","done_when":"REPORT.md"}]}'
 start_mock
 run_tc -p "/plan zjisti jakou TLS knihovnu pouzit na PowerPC"
 stop_mock
 check "ptype: catalogue offered" has "$T/log/req_1.json" '- bugfix: fix a bug'
-check "ptype: choose tool offered" has "$T/log/req_1.json" '"name":"choose_plan_type"'
-check "ptype: create without type refused" has "$T/log/req_2.json" 'Choose the plan type first'
-check "ptype: research template shown" has "$T/log/req_3.json" 'plan type: research'
-check "ptype: report path in template" has "$T/log/req_3.json" 'research/{plan}/REPORT.md'
+check "ptype: the form is offered" has "$T/log/req_1.json" '"enum":\["feature","bugfix","research"'
+check "ptype: unknown type refused" has "$T/log/req_2.json" 'Unknown kind of work'
+check "ptype: kind of work carried on" has "$T/log/req_3.json" 'research: find out'
+check "ptype: questions numbered Q" has "$T/work/plans/tls-libs.json" '"id":"Q1"'
 check "ptype: plan saved with type" has "$T/work/plans/tls-libs.json" '"type":"research"'
 check "ptype: md shows type" has "$T/work/plans/tls-libs.md" 'Type: research'
 check "ptype: report doc linked" has "$T/work/plans/tls-libs.md" 'REPORT.md'
 
 # 40. /plan bug: reproduce (must fail) -> root cause -> fix -> same repro passes -> regression -> review
 setup bugfix
-STEPS='"steps":[{"phase":"environment","title":"env","done_when":"ok"},{"phase":"reproduce","title":"Reproduce","done_when":"fails"},{"phase":"rootcause","title":"Root cause","done_when":"found"},{"phase":"fix","title":"Fix","done_when":"fixed"},{"phase":"verify","title":"Verify","done_when":"passes"},{"phase":"regression","title":"Regression test","done_when":"test"},{"phase":"review","title":"Review","done_when":"read"}]'
-resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Missing file bug\",\"filename\":\"missing\",$STEPS}"
-resp_text "$S/resp_2" "sh ok"
-yes 3
-resp_tool "$S/resp_4" d1 write_file '{"path":"plans/missing.bug.md","content":"# Bug\n## Symptom\nfixed.txt is missing\n## Expected behaviour\nfile exists\n## Reproduction\ntest -f fixed.txt\n"}'
-resp_text "$S/resp_5" "described"
-yes 6
-resp_tool "$S/resp_7" b1 bash '{"command":"test -f fixed.txt"}'
-resp_text "$S/resp_8" "reproduced: exit 1"
-yes 9
-resp_tool "$S/resp_10" d2 write_file '{"path":"plans/missing.rootcause.md","content":"# RC\n## Root cause\nnobody creates it\n## All occurrences\nonly here\n## Fix strategy\ncreate it\n"}'
-resp_text "$S/resp_11" "never created"
-yes 12
-resp_tool "$S/resp_13" w1 write_file '{"path":"fixed.txt","content":"ok"}'
-resp_text "$S/resp_14" "created"
-yes 15
-resp_tool "$S/resp_16" b2 bash '{"command":"true"}'
-resp_text "$S/resp_17" "tests pass"
-yes 18
-resp_tool "$S/resp_19" b3 bash '{"command":"test -f fixed.txt"}'
-resp_text "$S/resp_20" "repro passes"
-yes 21
-resp_tool "$S/resp_22" b4 bash '{"command":"true"}'
-resp_text "$S/resp_23" "regression test runs"
-yes 24
-resp_text "$S/resp_25" "reviewed"
-yes 26
-resp_tool "$S/resp_27" r1 read_file '{"path":"fixed.txt"}'
-resp_text "$S/resp_28" "fix is right"
-yes 29
+resp_tool "$S/resp_1" p0 answer '{"title":"Missing","symptom":"fixed.txt is missing","expected":"the file exists","trigger":"ls"}'
+resp_tool "$S/resp_2" p1 answer '{"environment":[{"title":"env","done_when":"ok"}],"reproduce":[{"title":"Reproduce","done_when":"fails"}],"rootcause":[{"title":"Root cause","done_when":"found"}],"fix":[{"title":"Fix","done_when":"fixed"}],"verify":[{"title":"Verify","done_when":"passes"}],"regression":[{"title":"Regression test","done_when":"test"}],"review":[{"title":"Review","done_when":"read"}]}'
+resp_text "$S/resp_3" "sh ok"
+yes 4
+resp_tool "$S/resp_5" d1 write_file '{"path":"plans/missing.bug.md","content":"# Bug\n## Symptom\nfixed.txt is missing\n## Expected behaviour\nfile exists\n## Reproduction\ntest -f fixed.txt\n"}'
+resp_text "$S/resp_6" "described"
+yes 7
+resp_tool "$S/resp_8" b1 bash '{"command":"test -f fixed.txt"}'
+resp_text "$S/resp_9" "reproduced: exit 1"
+yes 10
+resp_tool "$S/resp_11" d2 write_file '{"path":"plans/missing.rootcause.md","content":"# RC\n## Root cause\nnobody creates it\n## All occurrences\nonly here\n## Fix strategy\ncreate it\n"}'
+resp_text "$S/resp_12" "never created"
+yes 13
+resp_tool "$S/resp_14" w1 write_file '{"path":"fixed.txt","content":"ok"}'
+resp_text "$S/resp_15" "created"
+yes 16
+resp_tool "$S/resp_17" b2 bash '{"command":"true"}'
+resp_text "$S/resp_18" "tests pass"
+yes 19
+resp_tool "$S/resp_20" b3 bash '{"command":"test -f fixed.txt"}'
+resp_text "$S/resp_21" "repro passes"
+yes 22
+resp_tool "$S/resp_23" b4 bash '{"command":"true"}'
+resp_text "$S/resp_24" "regression test runs"
+yes 25
+resp_text "$S/resp_26" "reviewed"
+yes 27
+resp_tool "$S/resp_28" r1 read_file '{"path":"fixed.txt"}'
+resp_text "$S/resp_29" "fix is right"
+yes 30
 start_mock "mode = auto"
 run_tc_stdin '/plan bug fixed.txt chybi\ny\n/exit\n'
 stop_mock
 check "bugfix: type from command" has "$T/out" 'plan type: bugfix'
-check "bugfix: bug template used" has "$T/log/req_1.json" 'plan type: bugfix'
-check "bugfix: no catalogue when type given" hasnt "$T/log/req_1.json" 'call choose_plan_type with the best'
-check "bugfix: repro must fail hint" has "$T/log/req_4.json" 'reproduction that FAILS'
-check "bugfix: repro demanded before closing" has "$T/log/req_7.json" 'Step 2 is not finished: Phase Reproduce needs a reproduction that FAILS'
+check "bugfix: bug form used" has "$T/log/req_1.json" '"symptom":{'
+check "bugfix: told not to guess the cause" has "$T/log/req_1.json" 'do NOT guess why it happens'
+check "bugfix: phases described in the steps form" has "$T/log/req_2.json" 'reproduce: Reproduce - write the smallest command'
+check "bugfix: symptom travels with the task" has "$T/work/plans/missing.json" 'Symptom: fixed.txt is missing'
+check "bugfix: type not asked when given" hasnt "$T/log/req_1.json" 'What kind of work'
+check "bugfix: repro must fail hint" has "$T/log/req_5.json" 'reproduction that FAILS'
+check "bugfix: repro demanded before closing" has "$T/log/req_8.json" 'Step 2 is not finished: Phase Reproduce needs a reproduction that FAILS'
 check "bugfix: repro saved" has "$T/work/plans/missing.json" '"repro":"test -f fixed.txt"'
-check "bugfix: repro must pass again" has "$T/log/req_19.json" 'exactly `test -f fixed.txt`'
-check "bugfix: review must read fix" has "$T/log/req_27.json" 'read_file these changed files first: fixed.txt'
+check "bugfix: repro must pass again" has "$T/log/req_20.json" 'exactly `test -f fixed.txt`'
+check "bugfix: review must read fix" has "$T/log/req_28.json" 'read_file these changed files first: fixed.txt'
 check "bugfix: complete" has "$T/out" 'plan complete'
-check "bugfix: no extra requests" [ ! -f "$T/log/req_30.json" ]
+check "bugfix: no extra requests" [ ! -f "$T/log/req_31.json" ]
 check "bugfix: type in json" has "$T/work/plans/missing.json" '"type":"bugfix"'
 
 # 40b. /plan task: check -> do -> confirm; the confirm step's command is run by tinycode
 setup ptask
-STEPS='"steps":[{"phase":"check","title":"Check","detail":"ls","done_when":"seen"},{"phase":"do","title":"Create","detail":"write a.txt","done_when":"a.txt exists"},{"phase":"confirm","title":"Confirm","detail":"test -f a.txt","done_when":"exit 0","check":"test -f a.txt"}]'
-resp_tool "$S/resp_1" p1 create_plan "{\"title\":\"Make a.txt\",\"filename\":\"mk\",$STEPS}"
+resp_tool "$S/resp_1" p1 answer '{"title":"Mk","check":[{"title":"Check","detail":"ls","done_when":"seen"}],"do":[{"title":"Create","detail":"write a.txt","done_when":"a.txt exists"}],"confirm":[{"title":"Confirm","detail":"test -f a.txt","done_when":"exit 0"}]}'
 resp_tool "$S/resp_2" b1 bash '{"command":"ls"}'
 resp_text "$S/resp_3" "empty dir"
 yes 4
@@ -1404,8 +1416,8 @@ start_mock "mode = auto"
 run_tc_stdin '/plan task vytvor a.txt\ny\n/exit\n'
 stop_mock
 check "ptask: type from command" has "$T/out" 'plan type: task'
-check "ptask: task template used" has "$T/log/req_1.json" 'plan type: task'
-check "ptask: template explains checks" has "$T/log/req_1.json" 'user_check'
+check "ptask: kind of work shown" has "$T/log/req_1.json" 'task: a concrete operational task'
+check "ptask: phases in the form" has "$T/log/req_1.json" 'check: Preconditions'
 check "ptask: no requirements needed" hasnt "$T/log/req_2.json" 'Missing'
 check "ptask: step_done takes the check" has "$T/log/req_8.json" 'One shell command that proves the step'
 check "ptask: no check at planning time" hasnt "$T/work/plans/mk.json" '"check":'

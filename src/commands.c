@@ -370,6 +370,7 @@ int command_run(agent_t *a, const char *line)
             free(a->plan_task);
             a->plan_task = xstrdup(rest);
             agent_set_plan_mode(a, 1);
+            a->plan_path[0] = 0; /* a new request, not feedback on the last plan */
             a->plan_type[0] = 0;
             if (canon) {
                 tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);

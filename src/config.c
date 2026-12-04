@@ -50,7 +50,7 @@ void config_defaults(config_t *c)
     c->compact_at = 80;
     c->plan_remind = 6;
     c->step_budget = 25;
-    c->plan_budget = 10;
+    c->plan_budget = 3;
     c->plan_look = 1;
     c->web_tools = 1;
     c->phase_tools = 1;

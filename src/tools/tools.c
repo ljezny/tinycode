@@ -176,58 +176,6 @@ static const char *GOAL_SCHEMA =
     "\"summary\":{\"type\":\"string\",\"description\":\"What was achieved or what blocks you\"}"
     "},\"required\":[\"status\",\"summary\"]}";
 
-static const char *PLAN_DESC =
-    "Create the structured plan (plan mode only). Write the requirements (with testable "
-    "acceptance criteria), the steps of the non-iterative phases and - if the template has an "
-    "iterative phase - the iterations. tinycode expands iterations into their stages, saves "
-    "the plan, asks the user and then runs it step by step: it gives you one step at a time, "
-    "runs the check commands itself and asks the user what only a person can judge.";
-static const char *PLAN_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"title\":{\"type\":\"string\",\"description\":\"Short plan title\"},"
-    "\"filename\":{\"type\":\"string\",\"description\":\"Short file name derived from the task, "
-    "lowercase with dashes, e.g. tetris-in-c\"},"
-    "\"questions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":"
-    "\"Open questions for the user about unclear requirements (leave out if none). The user "
-    "answers them, then you call create_plan again without questions.\"},"
-    "\"requirements\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
-    "\"id\":{\"type\":\"string\",\"description\":\"R1, R2, ...\"},"
-    "\"text\":{\"type\":\"string\",\"description\":\"What the result must do\"},"
-    "\"acceptance\":{\"type\":\"string\",\"description\":\"Concrete check, e.g. './calc 2 + 3' prints 5\"}"
-    "},\"required\":[\"id\",\"text\",\"acceptance\"]}},"
-    "\"commands\":{\"type\":\"object\",\"description\":\"Shell commands tinycode runs itself to "
-    "check steps (exit 0 = pass), by iteration stage or phase key, e.g. {\\\"build\\\":\\\"make\\\","
-    "\\\"test\\\":\\\"make test\\\"}. Must finish on their own - never a program that keeps "
-    "running.\",\"additionalProperties\":{\"type\":\"string\"}},"
-    "\"steps\":{\"type\":\"array\",\"description\":\"Steps of the non-iterative phases "
-    "(environment, analysis, design, deployment, docs ...)\",\"items\":{\"type\":\"object\","
-    "\"properties\":{"
-    "\"phase\":{\"type\":\"string\",\"description\":\"Phase key from the plan template\"},"
-    "\"title\":{\"type\":\"string\",\"description\":\"What to do, short\"},"
-    "\"detail\":{\"type\":\"string\",\"description\":\"How: files, commands, specifics\"},"
-    "\"done_when\":{\"type\":\"string\",\"description\":\"Concrete check that proves the step is done\"},"
-    "\"user_check\":{\"type\":\"string\",\"description\":\"Optional yes/no question tinycode asks "
-    "the user after the step, when only a person can judge the result (e.g. 'Did the app "
-    "window open?')\"}"
-    "},\"required\":[\"title\",\"done_when\"]}},"
-    "\"iterations\":{\"type\":\"array\",\"description\":\"Increments of the iterative phase, in "
-    "order; every requirement must be covered\",\"items\":{\"type\":\"object\",\"properties\":{"
-    "\"title\":{\"type\":\"string\"},"
-    "\"covers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Requirement ids\"},"
-    "\"detail\":{\"type\":\"string\",\"description\":\"What to implement: files, functions\"},"
-    "\"test\":{\"type\":\"string\",\"description\":\"How to test it, e.g. 'make test'\"}"
-    "},\"required\":[\"title\",\"covers\"]}}"
-    "},\"required\":[\"title\"]}";
-
-static const char *TYPE_DESC =
-    "Choose the plan type that fits the request (plan mode). Its template then appears in "
-    "your instructions; follow it in create_plan.";
-static const char *TYPE_SCHEMA =
-    "{\"type\":\"object\",\"properties\":{"
-    "\"type\":{\"type\":\"string\",\"description\":\"One of the plan types listed in the "
-    "instructions, e.g. feature, bugfix, research, refactor, task\"},"
-    "\"reason\":{\"type\":\"string\",\"description\":\"Why this type fits\"}"
-    "},\"required\":[\"type\"]}";
 static const char *DONE_DESC =
     "Finish the current plan step: call it as soon as the step's work is done, instead of "
     "running anything again. Give a 'check' command when one can prove the step; tinycode "
@@ -357,10 +305,6 @@ json_value *tools_json_for(int flags, const char *groups)
     }
     if (flags & TOOLS_SKILL)
         json_push(arr, mk_tool(SKILL_TOOL.name, SKILL_TOOL.description, SKILL_TOOL.schema));
-    if (flags & TOOLS_PLAN) {
-        json_push(arr, mk_tool("choose_plan_type", TYPE_DESC, TYPE_SCHEMA));
-        json_push(arr, mk_tool(PLAN_TOOL_NAME, PLAN_DESC, PLAN_SCHEMA));
-    }
     if (flags & TOOLS_TASKS) {
         json_push(arr, mk_tool("step_done", DONE_DESC, DONE_SCHEMA));
         if (flags & TOOLS_ASK) json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));

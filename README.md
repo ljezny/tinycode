@@ -87,7 +87,7 @@ odpověď nebo příkaz, dvojité Ctrl-C ukončí program a Ctrl-D (nebo `/exit`
 
 | Příkaz | Funkce |
 |---|---|
-| `/plan <úkol>` | strukturovaný plán: model (jen s nástroji pro čtení) zavolá `create_plan` s kroky rozdělenými do fází šablony, tinycode plán zkontroluje, uloží (`plans/<název>.json` + `.md`) a po schválení (`y`) ho model provádí krok po kroku |
+| `/plan <úkol>` | strukturovaný plán: tinycode se modelu ptá po jedné otázce (druh práce, požadavky, iterace, kroky fází), každou odpověď zkontroluje, plán složí sám, uloží (`plans/<název>.json` + `.md`) a po schválení (`y`) ho model provádí krok po kroku |
 | `/plan resume [název]` | načte uložený plán (výchozí: poslední) a pokračuje v něm |
 | `/plan template` | ukáže šablonu plánu; když žádná vlastní není, vytvoří `~/.tinycode/plan-template.md` k úpravě |
 | `/plan`, `/plan off` | přepne / vypne plánovací režim (prompt `plan>`) |
@@ -179,10 +179,9 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   konverzace: tinycode ji před krokem smaže a začne znovu se zadáním a stavem plánu
   (zprávy z předchozích kroků, deník, aktuální krok). `keep` konverzaci nechává
   a další krok do ní jen připíše; `auto` a `fresh` se chovají stejně.
-- **`plan_budget = 10`:** kolik nahlédnutí (čtení, hledání, web) smí model použít při
-  přípravě plánu; před volbou typu plánu jen 2. Plánování úkol neřeší, jen ho rozdělí na
-  požadavky a kroky: příčinu chyby hledá až fáze plánu. Po vyčerpání dostane model pokyn
-  zavolat `create_plan`. `0` limit vypne.
+- **`plan_budget = 3`:** kolik nahlédnutí do souborů smí model použít při přípravě plánu.
+  Platí jen pro otázku na příkazy pro build a testy; ostatní otázky nástroje nemají.
+  `0` nahlížení vypne.
 - **`step_budget = 25`:** kolik volání nástrojů smí krok plánu použít, než se tinycode
   zeptá uživatele (`0` = bez limitu). U kroků s příkazem je to počet volání, která
   nepohnula výsledkem příkazu.
@@ -264,8 +263,8 @@ ne do přemýšlení.
 
 **Zacyklení:** když model začne generovat stále stejný text (typicky smyčka v přemýšlení),
 tinycode stream přeruší a pošle mu pokyn, ať přestane přemýšlet a jedná. Po třech
-pokusech to vzdá. V plánovacím režimu se odpověď „ano/ok/yes“ v chatu převede na pokyn
-zavolat `create_plan`.
+pokusech to vzdá. V plánovacím režimu odpověď „ano/ok/yes“ v chatu spustí naposledy
+uložený plán; jiná zpráva se bere jako připomínka a plán se sestaví znovu.
 
 **GitHub a web:** model umí hledat kód ve veřejných repozitářích (`github_search_code`,
 GitHub code search), hledat repozitáře (`github_search_repos`), číst soubory a adresáře
@@ -290,7 +289,7 @@ odcházejí na externí služby; vypnout jde přes `web_tools = off`. Pro laděn
 
 **Typy plánů:** `/plan bug …`, `/plan research …`, `/plan refactor …`, `/plan feature …`,
 `/plan task …`,
-nebo jen `/plan …` a model si typ zvolí sám (`choose_plan_type`; typ uvidíš u schválení).
+nebo jen `/plan …` a tinycode se na druh práce modelu zeptá jako na první otázku.
 `/plan types` vypíše typy, `/plan template <typ>` vytvoří upravitelnou kopii v
 `~/.tinycode/plan-templates/<typ>.md` (projekt: `.tinycode/plan-templates/`). Vlastní typ =
 nový soubor v té složce.
@@ -324,14 +323,19 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
  └ Dokumentace?   volitelné
 ```
 
-- *Požadavky:* `create_plan` obsahuje `requirements` (id, text, `acceptance` = jak to
-  ověřit). Nejasnosti model dá do `questions` a tinycode se tě na ně zeptá dřív, než plán
-  vznikne.
+- *Dotazník:* plán nevzniká volnou prací modelu. tinycode klade otázky po jedné, každou
+  v novém malém kontextu, a model odpovídá vyplněním formuláře (jediný nástroj `answer`):
+  druh práce → požadavky (u chyby příznak, očekávané chování a jak ji vyvolat) → příkazy
+  pro build a testy → iterace → kroky fází ze šablony. Špatnou odpověď tinycode vrátí
+  s důvodem; seznam poslaný jako text přečte. Plán pak složí sám.
+- *Požadavky:* každý má text a `acceptance` (jak to ověřit bez člověka). Nejasnosti model
+  dá do `questions` a tinycode se tě na ně zeptá dřív, než plán vznikne; tvoje odpovědi
+  jdou s úkolem do každého kroku.
 - *Iterace:* model navrhne iterace (`title`, `covers` = id požadavků, `detail`, `test`)
   a tinycode každou sám rozloží na fáze iterace ze šablony. Každý požadavek musí být
   pokrytý iterací, jinak tinycode plán odmítne.
 - *Kontroly (tvrdé, nezávislé na poctivosti modelu):*
-  - `commands` v `create_plan` (`{"build": "make", "test": "make test"}`) – příkazy podle
+  - příkazy z dotazníku (`build`: `make`, `test`: `make test`) – příkazy podle
     klíče fáze iterace spouští **tinycode sám**. Build `(auto)` spustí jako první: když
     projde, krok se uzavře bez jediného volání modelu; když ne, model dostane výpis chyby.
     Test spustí, až model ohlásí hotovo;
@@ -395,8 +399,8 @@ ne do přemýšlení.
 
 **Zacyklení:** když model začne generovat stále stejný text (typicky smyčka v přemýšlení),
 tinycode stream přeruší a pošle mu pokyn, ať přestane přemýšlet a jedná. Po třech
-pokusech to vzdá. V plánovacím režimu se odpověď „ano/ok/yes“ v chatu převede na pokyn
-zavolat `create_plan`.
+pokusech to vzdá. V plánovacím režimu odpověď „ano/ok/yes“ v chatu spustí naposledy
+uložený plán; jiná zpráva se bere jako připomínka a plán se sestaví znovu.
 Když model skončí odpověď jen přemýšlením – bez textu i bez volání nástroje (typické
 u malých modelů: „nejdřív se podívám na soubory“ a konec) – tinycode ho až dvakrát
 pobídne, ať buď jedná, nebo odpoví.
@@ -407,8 +411,7 @@ pobídne, ať buď jedná, nebo odpoví.
   a `done_when`. Plán bez povinné fáze, se špatným pořadím nebo bez `done_when` tinycode
   odmítne a modelu řekne, co opravit. Fáze s `?` (např. `docs?`) je volitelná.
 - *Schválený plán je pevný a řídí ho tinycode:* plánovací a prováděcí režim mají každý
-  vlastní sadu nástrojů. Při plánování jen čtecí nástroje (soubory, web, GitHub)
-  a `choose_plan_type` / `create_plan`; při provádění všechny pracovní nástroje a plánový
+  vlastní sadu nástrojů. Při plánování jen formulář `answer` (u otázky na příkazy i čtení souborů); při provádění všechny pracovní nástroje a plánový
   nástroj `step_done` (krok je hotový); s `plan_ask = 1` i `ask_user` (otázka na uživatele). Model nemá čím plán měnit ani čím kroky odškrtávat – plán mění
   jen uživatel (`/todo`). Sady se přepínají jen při vstupu do `/plan` a při schválení, kdy se
   mění i system prompt, takže to nestojí žádný prefill navíc.

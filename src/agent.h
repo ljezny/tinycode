@@ -19,7 +19,6 @@ typedef struct {
     int goal_state;
     char *goal_summary;
     int plan_mode;            /* read-only planning mode */
-    int plan_calls;           /* lookups used in this planning round (plan_budget) */
     char plan_path[1024];     /* plan file (.json) written in this planning round */
     char *plan_task;          /* the request given to /plan */
     char plan_type[32];       /* chosen plan type ("" = the model chooses) */
@@ -79,6 +78,12 @@ int agent_goal(agent_t *a, const char *goal);
 void agent_goal_clear(agent_t *a);
 /* Enter/leave plan mode (read-only tools + create_plan). */
 void agent_set_plan_mode(agent_t *a, int on);
+/* Used by the planning questionnaire (planq.c). */
+enum { PLAN_ERROR = -1, PLAN_APPROVED = 0, PLAN_SAVED, PLAN_FEEDBACK, PLAN_STOP };
+int agent_plan_commit(agent_t *a, const json_value *input, char *msg, size_t msglen);
+int agent_think_first(agent_t *a);
+void agent_add_usage(agent_t *a, const usage_t *u);
+void agent_record_speed(agent_t *a, const llm_result *res);
 /* Rebuild the tools array if goal/plan/skills state changed. */
 void agent_update_tools(agent_t *a);
 /* Turn a model-proposed name into a safe file name ending in .md. */

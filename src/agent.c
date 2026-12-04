@@ -1,5 +1,6 @@
 /* agent.c - conversation state and the agent loop */
 #include "agent.h"
+#include "planq.h"
 #include "compat.h"
 #include "skills.h"
 #include "images.h"
@@ -59,7 +60,7 @@ void agent_update_tools(agent_t *a)
     /* two fixed tool sets: planning (read-only + create_plan) and execution (all tools +
        ask_user). They switch only on entering /plan and on approval, where the system
        prompt changes anyway, so the prompt cache is lost there regardless. */
-    if (a->plan_mode) flags |= TOOLS_PLAN | TOOLS_READONLY;
+    if (a->plan_mode) flags |= TOOLS_READONLY;
     if (skills_count() > 0) flags |= TOOLS_SKILL;
     if (a->tp && !a->plan_mode && tplan_is_open(a->tp)) {
         flags |= TOOLS_TASKS;
@@ -101,7 +102,6 @@ void agent_update_tools(agent_t *a)
 void agent_set_plan_mode(agent_t *a, int on)
 {
     if (on && !a->plan_mode) a->plan_path[0] = 0;
-    if (on) a->plan_calls = 0;
     a->plan_mode = on ? 1 : 0;
     agent_update_tools(a);
 }
@@ -157,7 +157,6 @@ char *agent_system_prompt(agent_t *a)
 {
     buf_t b;
     char cwd[2048], date[32], gpath[1100];
-    const char *web_note;
     struct utsname un;
     time_t now = time(NULL);
     const char *home = getenv("HOME");
@@ -247,55 +246,7 @@ char *agent_system_prompt(agent_t *a)
         buf_puts(&b, "</skills>\n");
     }
 
-    /* small models read "do not run commands" as "no network" too: say it explicitly */
-    web_note = a->cfg->web_tools
-        ? " Web research is allowed and encouraged while preparing the plan: use web_search, "
-          "web_fetch and the github_* tools for documentation, APIs, versions and examples."
-        : "";
-    if (a->plan_mode && !a->plan_type[0]) {
-        buf_printf(&b,
-            "\n<plan_mode>\nPLAN MODE is active. Do not modify files or run commands; only "
-            "read-only tools are available.%s Planning does not solve the task: it only "
-            "decides how the work is organised. The request alone tells the kind of work - "
-            "call choose_plan_type now, before reading anything, with the best fitting type:\n",
-            web_note);
-        tplan_types_catalogue(&b);
-        buf_puts(&b, "Its template then appears here and you create the plan with "
-                     "create_plan.\n</plan_mode>\n");
-    } else if (a->plan_mode) {
-        const char *src;
-        char *tmpl = tplan_template_for(a->plan_type, &src);
-        buf_printf(&b,
-            "\n<plan_mode>\nPLAN MODE is active (plan type: %s). Do not modify files or run "
-            "commands; only read-only tools are available.%s Planning does NOT solve the task: "
-            "do not look for the cause of a bug, do not design the solution, do not study the "
-            "code in depth - phases of the plan do that later, with tools that can run things. "
-            "Planning only turns the request into requirements and steps. Look at no more "
-            "than you need to name them - the project map above, the build and test commands "
-            "- and at most %d lookups; then create "
-            "a structured plan by calling create_plan with a title, a short filename derived "
-            "from the task, the requirements (id, text, testable acceptance criterion) if the "
-            "template uses them, the steps of the non-iterative phases (each with a phase key "
-            "from the template, a short title, a detail and done_when) and, if the template "
-            "has an iterative phase, the iterations (title, covers = requirement ids, detail, "
-            "test). Give the project's build and test commands in 'commands' - tinycode runs them "
-            "itself to check the steps. Nobody decides while the plan runs: what is "
-            "unclear goes into 'questions' now, and every requirement gets an acceptance "
-            "criterion that can be checked without a person. Each iteration expands into the "
-            "template's iteration stages. Plan "
-            "completely now: once the user approves, the plan is fixed and tinycode runs it "
-            "step by step - steps cannot be added, changed or rewritten during execution. If something essential is unclear, put it into 'questions' - the user "
-            "answers before planning continues. If the type does not fit after all, call "
-            "choose_plan_type again. Plan template:\n<plan_template>\n", a->plan_type, web_note,
-            a->cfg->plan_budget > 0 ? a->cfg->plan_budget : 99);
-        buf_puts(&b, tmpl ? tmpl : "");
-        buf_puts(&b,
-            "</plan_template>\nThe user approves the plan in tinycode's approval prompt. "
-            "Never ask for approval in plain text and never assume approval yourself. If "
-            "the user approves in a message (\"yes\", \"ano\", \"ok\"), call create_plan "
-            "immediately.\n</plan_mode>\n");
-        free(tmpl);
-    } else if (a->tp && tplan_is_open(a->tp)) {
+    if (a->tp && tplan_is_open(a->tp)) {
         /* only the stable part here: the plan state changes every step and would
            invalidate the prompt cache, so it is sent as <plan_status> instead */
         buf_puts(&b, "\n<plan_execution>\nA structured plan is active. Its current state "
@@ -385,7 +336,7 @@ static void cb_block(void *ud, const json_value *b)
 
 static const llm_cb CALLBACKS = {cb_text, cb_thinking, cb_block, cb_notice};
 
-static void add_usage(agent_t *a, const usage_t *u)
+void agent_add_usage(agent_t *a, const usage_t *u)
 {
     profile_t *p = config_active(a->cfg);
     a->total.input += u->input;
@@ -570,140 +521,50 @@ int agent_plan_load(agent_t *a, const char *path)
     return 0;
 }
 
-static json_value *run_create_plan_in(agent_t *a, const char *id, const json_value *input);
-
-/* Small models often send the lists of create_plan as text - "steps": "[{...}]". Read
-   such text as the list it spells, and say plainly when a list is something else. */
-static json_value *run_create_plan(agent_t *a, const char *id, const json_value *input)
+/* Make the plan from the assembled answers of the planning questionnaire (the shape of
+   tplan_from_input, plus "brief": text added to the task), save it, show it and ask for
+   approval. PLAN_APPROVED: a->tp is set and a->approved_reset asks the caller to run it;
+   PLAN_FEEDBACK: msg holds what the user wants changed; PLAN_ERROR: msg says why. */
+int agent_plan_commit(agent_t *a, const json_value *input, char *msg, size_t msglen)
 {
-    static const char *const LISTS[] = {"requirements", "steps", "iterations", "questions",
-                                        "commands", NULL};
-    json_value *in = input && input->type == JSON_OBJECT ? json_clone(input) : json_object();
-    json_value *res;
-    char bad[400] = "";
-    int i;
-    for (i = 0; LISTS[i]; i++) {
-        const json_value *v = json_get(in, LISTS[i]);
-        int want_obj = !strcmp(LISTS[i], "commands");
-        if (!v || v->type == JSON_NULL) continue;
-        if (v->type == JSON_STRING) {
-            char e[64];
-            json_value *p = json_parse(v->u.str.s, v->u.str.len, e, sizeof e);
-            if (p && p->type == (want_obj ? JSON_OBJECT : JSON_ARRAY)) {
-                json_set(in, LISTS[i], p);
-                continue;
-            }
-            json_free(p);
-        } else if (v->type == (want_obj ? JSON_OBJECT : JSON_ARRAY)) {
-            continue;
-        }
-        if (!bad[0])
-            snprintf(bad, sizeof bad, "'%s' must be a JSON %s, not %s. Send it as %s, not as "
-                     "text in quotes, and call create_plan again with the whole plan.",
-                     LISTS[i], want_obj ? "object" : "array",
-                     v->type == JSON_STRING ? "a string" : "that value",
-                     want_obj ? "{\"build\": \"...\"}" : "[{...}, {...}]");
-    }
-    if (bad[0]) {
-        json_free(in);
-        ui_tool_result(bad, 1);
-        return tool_result(id, bad, 1);
-    }
-    res = run_create_plan_in(a, id, in);
-    json_free(in);
-    return res;
-}
-
-static json_value *run_create_plan_in(agent_t *a, const char *id, const json_value *input)
-{
-    char err[2048], name[160], msg[2400], jpath[1200];
-    const char *fname = json_get_str(input, "filename", "");
+    char err[2048], name[160], jpath[1200];
     tplan_t *tp;
     char *ans;
-    step_t *first;
     size_t l;
     int rc_plan;
 
-    if (!a->plan_mode) {
-        ui_tool_result("not in plan mode", 1);
-        return tool_result(id, "Plan mode is not active; the approved plan is fixed.", 1);
-    }
-    {   /* open questions go to the user before the plan is made */
-        const json_value *qs = json_get(input, "questions"), *q;
-        if (qs && qs->type == JSON_ARRAY && json_count(qs) > 0) {
-            buf_t ans;
-            int qi = 0;
-            buf_init(&ans);
-            /* asked even when the run itself is autonomous (plan_ask = 0): preparing the
-               plan is the one moment the user is still there to answer */
-            if (!a->perm.interactive || !a->perm.readline) {
-                ui_tool_result("questions: not asked", 0);
-                return tool_result(id, "Nobody answers questions in this non-interactive "
-                                       "session. Choose sensible defaults, state them in the "
-                                       "requirements, and call create_plan again without "
-                                       "questions.", 0);
-            }
-            ui_newline();
-            ui_info("[the model has questions before planning]");
-            buf_puts(&ans, "The user answered your questions:\n");
-            for (q = qs->u.kids.head; q; q = q->next) {
-                char prompt[700], *a1;
-                printf("  %sQ%d: %s%s\n", c_bold(), ++qi, json_str(q, "?"), c_reset());
-                fflush(stdout);
-                snprintf(prompt, sizeof prompt, "  > ");
-                a1 = a->perm.readline(prompt);
-                buf_printf(&ans, "Q%d: %s\nA: %s\n", qi, json_str(q, "?"),
-                           a1 && *a1 ? a1 : "(no answer - choose a sensible default)");
-                free(a1);
-            }
-            buf_puts(&ans, "Update the requirements accordingly and call create_plan again "
-                           "without questions.");
-            ui_tool_result("answered", 0);
-            {
-                json_value *r = tool_result(id, ans.p, 0);
-                buf_free(&ans);
-                return r;
-            }
-        }
-    }
-    if (!a->plan_type[0]) {
-        const char *t = json_get_str(input, "type", NULL);
-        const char *canon = t ? tplan_type_name(t) : NULL;
-        if (!canon) {
-            ui_tool_result("no plan type chosen", 1);
-            return tool_result(id, "Choose the plan type first: call choose_plan_type (feature, "
-                                   "bugfix, research, refactor ...).", 1);
-        }
-        tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);
-    }
+    msg[0] = 0;
     tp = tplan_new();
     tc_strlcpy(tp->type, a->plan_type, sizeof tp->type);
     {
         phase_t phases[TPLAN_MAX_PHASES], stages[TPLAN_MAX_STAGES];
         char *tmpl = tplan_template_for(a->plan_type, NULL);
+        int np, ns;
         if (!tmpl) tmpl = xstrdup("");
-        int np = tplan_parse_phases(tmpl, phases, TPLAN_MAX_PHASES);
-        int ns = tplan_parse_stages(tmpl, stages, TPLAN_MAX_STAGES);
+        np = tplan_parse_phases(tmpl, phases, TPLAN_MAX_PHASES);
+        ns = tplan_parse_stages(tmpl, stages, TPLAN_MAX_STAGES);
         free(tmpl);
         tplan_set_stages(tp, stages, ns);
         rc_plan = tplan_from_input(tp, input, phases, np, err, sizeof err);
     }
     if (rc_plan != 0) {
         tplan_free(tp);
-        ui_tool_result(err, 1);
-        return tool_result(id, err, 1);
+        tc_strlcpy(msg, err, msglen);
+        return PLAN_ERROR;
     }
-    tp->task = xstrdup(a->plan_task ? a->plan_task : "");
+    {
+        const char *brief = json_get_str(input, "brief", "");
+        buf_t t;
+        buf_init(&t);
+        buf_puts(&t, a->plan_task ? a->plan_task : "");
+        if (*brief) buf_printf(&t, "\n%s", brief);
+        tp->task = buf_detach(&t);
+    }
     if (a->plan_path[0]) {
         tc_strlcpy(jpath, a->plan_path, sizeof jpath); /* revision: same file */
     } else {
         int i;
-        const char *q;
-        int alnum = 0;
-        for (q = fname; *q && *q != '.'; q++)
-            if ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))
-                alnum = 1;
-        plan_filename(alnum ? fname : tp->title, name, sizeof name);
+        plan_filename(tp->title, name, sizeof name);
         l = strlen(name);
         if (l > 3) name[l - 3] = 0; /* drop .md */
         snprintf(jpath, sizeof jpath, "%s/%s.json", a->cfg->plans_dir, name);
@@ -715,10 +576,9 @@ static json_value *run_create_plan_in(agent_t *a, const char *id, const json_val
     l = strlen(tp->path_md);
     strcpy(tp->path_md + l - 5, ".md");
     if (tplan_save(tp) != 0) {
-        snprintf(err, sizeof err, "Error: cannot write %s", jpath);
+        snprintf(msg, msglen, "cannot write %s", jpath);
         tplan_free(tp);
-        ui_tool_result(err, 1);
-        return tool_result(id, err, 1);
+        return PLAN_ERROR;
     }
     tc_strlcpy(a->plan_path, jpath, sizeof a->plan_path);
     {
@@ -732,13 +592,10 @@ static json_value *run_create_plan_in(agent_t *a, const char *id, const json_val
     ui_info("[plan saved to %s and %s]", tp->path_json, tp->path_md);
 
     if (!a->perm.interactive || !a->perm.readline) {
-        snprintf(msg, sizeof msg,
-                 "Plan saved to %s. Non-interactive session: it is not executed now (run "
-                 "/plan resume to execute it). Tell the user where the plan is and stop.",
-                 tp->path_md);
+        ui_info("[non-interactive session: the plan is not executed now - /plan resume "
+                "runs it]");
         tplan_free(tp);
-        ui_tool_result(msg, 0);
-        return tool_result(id, msg, 0);
+        return PLAN_SAVED;
     }
     if (!a->cfg->plan_ask) {
         ui_info("[plan approved automatically (plan_ask = 0) - executing]");
@@ -756,30 +613,21 @@ static json_value *run_create_plan_in(agent_t *a, const char *id, const json_val
         a->tp = tp;
         a->plan_done_shown = 0;
         agent_set_plan_mode(a, 0);
-        a->approved_reset = 1; /* run_loop returns; the executor takes over */
-        (void)first;
-        snprintf(msg, sizeof msg,
-                 "The user approved the plan (%s). Plan mode is off; tinycode now runs the "
-                 "plan step by step.", tp->path_md);
-        ui_tool_result("approved - executing", 0);
-        return tool_result(id, msg, 0);
+        a->approved_reset = 1; /* the caller hands over to the executor */
+        return PLAN_APPROVED;
     }
     free(ans);
     tplan_free(tp);
     ans = a->perm.readline("  Feedback (empty = stop here): ");
     if (ans && *ans) {
-        snprintf(msg, sizeof msg,
-                 "The user did not approve the plan yet. Feedback: %s\nRevise the plan and "
-                 "call create_plan again with the complete revised plan.", ans);
-        ui_tool_result("revising", 0);
-    } else {
-        snprintf(msg, sizeof msg,
-                 "The user did not approve the plan and gave no feedback. Do not implement "
-                 "it. Briefly confirm that the plan is saved in %s and stop.", a->plan_path);
-        ui_tool_result("not approved", 0);
+        tc_strlcpy(msg, ans, msglen);
+        free(ans);
+        return PLAN_FEEDBACK;
     }
     free(ans);
-    return tool_result(id, msg, 0);
+    ui_info("[not approved - the plan stays in %s; \"ok\" runs it, any other message "
+            "changes it]", a->plan_path);
+    return PLAN_STOP;
 }
 
 /* Does a write go to the plan's own .json/.md (by file name, any directory)? */
@@ -919,26 +767,6 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     ui_tool_call(buf_str(&sum));
     buf_free(&sum);
 
-    /* planning organises the work, it does not do it: a few lookups, then the plan */
-    if (a->plan_mode && a->cfg->plan_budget > 0 && strcmp(name, "create_plan") &&
-        strcmp(name, "choose_plan_type") && strcmp(name, GOAL_TOOL_NAME)) {
-        int lim = a->plan_type[0] ? a->cfg->plan_budget : 2;
-        if (++a->plan_calls > lim) {
-            char m[700];
-            if (!a->plan_type[0])
-                snprintf(m, sizeof m, "Not now. Choose the kind of plan first: call "
-                         "choose_plan_type - the request itself tells the kind of work.");
-            else
-                snprintf(m, sizeof m, "Planning has looked at enough (%d lookups). It does not "
-                         "solve the task - no hunting for the cause, no designing the solution: "
-                         "the phases of the plan do that, with tools that can run things. Call "
-                         "create_plan now with what you know; what is unclear goes into "
-                         "'questions' or into a step of the plan.", lim);
-            ui_tool_result("planning budget used up - plan now", 1);
-            return tool_result(id, m, 1);
-        }
-    }
-
     if (strcmp(name, GOAL_TOOL_NAME) == 0) {
         const char *st = json_get_str(input, "status", "");
         const char *summary = json_get_str(input, "summary", "");
@@ -960,32 +788,6 @@ static json_value *run_tool(agent_t *a, const json_value *use)
                            0);
     }
 
-    if (strcmp(name, "choose_plan_type") == 0) {
-        const char *t = json_get_str(input, "type", ""), *canon = tplan_type_name(t);
-        char m[300];
-        if (!a->plan_mode) {
-            ui_tool_result("not in plan mode", 1);
-            return tool_result(id, "Plan mode is not active.", 1);
-        }
-        if (!canon) {
-            buf_t cat;
-            json_value *r;
-            buf_init(&cat);
-            buf_printf(&cat, "Unknown plan type \"%s\". Available:\n", t);
-            tplan_types_catalogue(&cat);
-            ui_tool_result("unknown type", 1);
-            r = tool_result(id, cat.p, 1);
-            buf_free(&cat);
-            return r;
-        }
-        a->plan_calls = 0;
-        tc_strlcpy(a->plan_type, canon, sizeof a->plan_type);
-        snprintf(m, sizeof m, "Plan type: %s. Its template is now in your instructions - follow "
-                              "it and call create_plan.", canon);
-        ui_tool_result(m, 0);
-        return tool_result(id, m, 0);
-    }
-    if (strcmp(name, PLAN_TOOL_NAME) == 0) return run_create_plan(a, id, input);
     if (!strcmp(name, "update_step") || !strcmp(name, "add_step") || !strcmp(name, "edit_step") ||
         !strcmp(name, "revise_plan") || !strcmp(name, "confirm_plan") ||
         !strcmp(name, "plan_note") || !strcmp(name, "verify_requirement")) {
@@ -1126,6 +928,9 @@ static void detect_context(agent_t *a, int loaded_retry);
 /* think = auto: think where it pays off (start of a turn, a new plan step, planning,
    analysis/design/review/verification, after a tool error); routine tool rounds run
    without thinking. Not for Anthropic (thinking there needs signed blocks kept). */
+static int think_mode(agent_t *a, int turn, int stuck);
+int agent_think_first(agent_t *a) { return think_mode(a, 0, 0); }
+
 static int think_mode(agent_t *a, int turn, int stuck)
 {
     profile_t *p = config_active(a->cfg);
@@ -1270,7 +1075,7 @@ done:
     free(c);
 }
 
-static void agent_record_speed(agent_t *a, const llm_result *res)
+void agent_record_speed(agent_t *a, const llm_result *res)
 {
     long long in = res->usage.input + res->usage.cache_read + res->usage.cache_write;
     double pct = res->prefix_pct < 0 ? 0 : res->prefix_pct;
@@ -1387,7 +1192,7 @@ static int run_loop(agent_t *a)
             llm_result_free(&res);
             return -1;
         }
-        add_usage(a, &res.usage);
+        agent_add_usage(a, &res.usage);
         agent_record_speed(a, &res);
         if (p->detect_context && !p->context_set && strcmp(p->context_source, "server") != 0) {
             p->detected_for[0] = 0;
@@ -1893,7 +1698,7 @@ static int ask_model_yes_no(agent_t *a, const char *question)
         llm_result_free(&res);
         return rc == LLM_EINTR ? LLM_EINTR : -1;
     }
-    add_usage(a, &res.usage);
+    agent_add_usage(a, &res.usage);
     agent_record_speed(a, &res);
     buf_init(&txt);
     for (b = res.content ? res.content->u.kids.head : NULL; b; b = b->next)
@@ -2803,16 +2608,34 @@ int agent_user_turn(agent_t *a, const char *text)
     agent_detect_context(a);
     /* an open plan: the message goes to its current step */
     if (a->tp && !a->plan_mode && tplan_is_open(a->tp)) return plan_run(a, 0, text);
-    if (a->plan_mode && is_approval(text)) {
-        buf_t t;
-        buf_init(&t);
-        buf_printf(&t, "%s\n\n(The user approves. Call create_plan now with the complete "
-                       "plan - it saves the plan and switches to implementation.)", text);
-        append_user_message(a, t.p);
-        buf_free(&t);
-    } else {
-        append_user_message(a, text);
+    if (a->plan_mode) {
+        /* planning is a questionnaire led by tinycode, not a free conversation */
+        a->approved_reset = 0;
+        if (a->plan_path[0] && is_approval(text)) {
+            char err[512];
+            tplan_t *tp = tplan_load(a->plan_path, err, sizeof err);
+            if (!tp) {
+                ui_error("%s", err);
+                return -1;
+            }
+            tplan_free(a->tp);
+            a->tp = tp;
+            a->plan_done_shown = 0;
+            agent_set_plan_mode(a, 0);
+            a->approved_reset = 1;
+            ui_info("[plan approved - executing]");
+            rc = 0;
+        } else {
+            rc = planq_run(a, text);
+        }
+        if (rc == 0 && a->approved_reset && a->tp && !a->plan_mode) {
+            a->approved_reset = 0;
+            rc = plan_run(a, strcmp(a->cfg->step_context, "keep") != 0, NULL);
+        }
+        a->approved_reset = 0;
+        return rc;
     }
+    append_user_message(a, text);
     a->approved_reset = 0;
     rc = run_loop(a);
     if (rc == 0) maybe_autocompact(a);
@@ -2925,7 +2748,7 @@ int agent_compact(agent_t *a, const char *instructions)
         llm_result_free(&res);
         return -1;
     }
-    add_usage(a, &res.usage);
+    agent_add_usage(a, &res.usage);
     buf_init(&summary);
     for (blk = res.content ? res.content->u.kids.head : NULL; blk; blk = blk->next)
         if (strcmp(json_get_str(blk, "type", ""), "text") == 0)

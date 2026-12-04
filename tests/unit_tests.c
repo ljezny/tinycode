@@ -1244,7 +1244,7 @@ static void test_skills(void)
         CHECK(strstr(s, "\"read_file\"") != NULL);
         CHECK(strstr(s, "\"write_file\"") == NULL);
         CHECK(strstr(s, "\"bash\"") == NULL);
-        CHECK(strstr(s, "\"create_plan\"") != NULL);
+        CHECK(strstr(s, "\"create_plan\"") == NULL); /* planning is a questionnaire now */
         CHECK(strstr(s, "\"update_step\"") == NULL);
         CHECK(strstr(s, "\"skill\"") != NULL);
         free(s);
