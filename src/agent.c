@@ -64,6 +64,7 @@ void agent_update_tools(agent_t *a)
     if (skills_count() > 0) flags |= TOOLS_SKILL;
     if (a->tp && !a->plan_mode && tplan_is_open(a->tp)) {
         flags |= TOOLS_TASKS;
+        if (a->tp->ncmds) flags |= TOOLS_RUN;
         if (a->cfg->plan_ask) flags |= TOOLS_ASK;
     }
     /* phase_tools = filter (default): the tool list stays the same for the whole plan
@@ -85,10 +86,21 @@ void agent_update_tools(agent_t *a)
         if (ph && ph->tools[0]) {
             tc_strlcpy(groups, ph->tools, sizeof groups);
             tc_strlcpy(a->groups_phase, ph->title, sizeof a->groups_phase);
+            /* a working phase without bash relies on the agreed commands (tool run);
+               with none agreed it keeps bash */
+            if (!a->tp->ncmds && strstr(groups, "write") && !strstr(groups, "bash") &&
+                strlen(groups) + 6 < sizeof groups)
+                strcat(groups, ",bash");
         }
     }
     {
-        const char *listed = a->cfg->phase_tools == 2 ? groups : "";
+        /* hide the other groups when asked to, and by default whenever the context is
+           cleared between steps: the prompt is computed anew there anyway, so a list
+           made for the step costs nothing and the model has less to choose from */
+        int hide = a->cfg->phase_tools == 2 ||
+                   (a->cfg->phase_tools && !a->cfg->phase_tools_set &&
+                    strcmp(a->cfg->step_context, "keep") != 0);
+        const char *listed = hide ? groups : "";
         int same = flags == a->tool_flags && a->tools && strcmp(listed, a->listed_groups) == 0;
         tc_strlcpy(a->tool_groups, groups, sizeof a->tool_groups); /* enforced in run_tool */
         if (same) return;
@@ -553,6 +565,11 @@ int agent_plan_commit(agent_t *a, const json_value *input, char *msg, size_t msg
         return PLAN_ERROR;
     }
     {
+        const json_value *c = json_get(input, "commands"), *x;
+        for (x = c && c->type == JSON_OBJECT ? c->u.kids.head : NULL; x; x = x->next)
+            if (x->type == JSON_STRING && x->key) tplan_cmd_set(tp, x->key, x->u.str.s);
+    }
+    {
         const char *brief = json_get_str(input, "brief", "");
         buf_t t;
         buf_init(&t);
@@ -754,9 +771,36 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     const tool_def *t;
     buf_t out, sum;
     char reason[512];
-    int rc;
+    int rc, agreed = 0;
     json_value *res;
 
+    {   /* run(name): one of the plan's agreed commands, started as a shell command */
+        static json_value *run_in;
+        json_free(run_in);
+        run_in = NULL;
+        if (!strcmp(name, "run") && a->tp && !a->plan_mode) {
+            const char *cn = json_get_str(input, "name", "");
+            const char *cmd = tplan_cmd(a->tp, cn);
+            if (!cmd) {
+                buf_t m;
+                int i;
+                buf_init(&m);
+                buf_printf(&m, "There is no agreed command named '%s'. Available:", cn);
+                for (i = 0; i < a->tp->ncmds; i++)
+                    buf_printf(&m, " %s (`%s`)", a->tp->cmds[i].name, a->tp->cmds[i].cmd);
+                ui_tool_call("run");
+                ui_tool_result(buf_str(&m), 1);
+                res = tool_result(id, buf_str(&m), 1);
+                buf_free(&m);
+                return res;
+            }
+            run_in = json_object();
+            json_set(run_in, "command", json_string(cmd));
+            input = run_in;
+            name = "bash";
+            agreed = 1;
+        }
+    }
     buf_init(&sum);
     if (json_get(input, "id") && json_get(input, "id")->type == JSON_NUMBER)
         buf_printf(&sum, "%s(%d%s%s)", name, (int)json_get_num(input, "id", 0),
@@ -847,7 +891,7 @@ static json_value *run_tool(agent_t *a, const json_value *use)
         ui_tool_result("invalid input", 1);
         return tool_result(id, "Error: tool input must be a JSON object.", 1);
     }
-    if (!tool_in_groups(name, a->tool_groups)) {
+    if (!agreed && !tool_in_groups(name, a->tool_groups)) {
         char m[400];
         snprintf(m, sizeof m, "Tool '%s' is not available in the current plan phase (%s); "
                  "available tool groups: %s. Use those, or finish this step with your report "
@@ -2568,6 +2612,15 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
             break;
         }
         rc = exec_step(a, cur, clear, user);
+        /* the environment check ends with an agreement: the commands this project is
+           built, tested and started with. Later steps start them by name. */
+        if (rc == EX_OK && a->tp && cur->status == STEP_DONE && !a->tp->ncmds &&
+            !strcmp(cur->phase, "environment") &&
+            (cur + 1 >= a->tp->steps + a->tp->n || strcmp(cur[1].phase, cur->phase) != 0)) {
+            if (planq_env_commands(a, cur) == LLM_EINTR) rc = LLM_EINTR;
+            agent_plan_changed(a);
+            agent_update_tools(a);
+        }
         user = NULL;
         clear = !keep;
         if (rc != EX_OK) break;

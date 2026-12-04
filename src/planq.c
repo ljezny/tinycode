@@ -29,6 +29,8 @@ typedef struct {
     int ns;
     int sdlc, verify, bug;
     int asked_user;              /* the user was asked already in this round */
+    int has_env;                 /* the plan starts with an environment check: the
+                                    commands are agreed there, not while planning */
     int need_title;              /* the steps form also names the plan */
     buf_t qa;                    /* questions answered by the user */
     buf_t decided;               /* what the earlier answers settled */
@@ -937,6 +939,8 @@ static void load_template(pq_t *q)
         if (q->phases[k].iterative) q->sdlc = 1;
         if (q->phases[k].verify) q->verify = 1;
         if (q->phases[k].runfail) q->bug = 1;
+        if (!strcmp(q->phases[k].key, "environment") && !gen_phase(&q->phases[k]))
+            q->has_env = 1;
     }
     if (q->sdlc || q->verify) q->bug = 0; /* the template wants requirements */
     if (q->sdlc && !q->ns)
@@ -1001,7 +1005,8 @@ int planq_run(agent_t *a, const char *text)
         q.asked_user = 0;
         buf_reset(&q.decided);
         ok = (!(q.bug || q.sdlc || q.verify) || form_brief(&q, in) == 0) &&
-             (!q.sdlc || (form_commands(&q, in) == 0 && form_iterations(&q, in) == 0)) &&
+             (!q.sdlc || ((q.has_env || form_commands(&q, in) == 0) &&
+                          form_iterations(&q, in) == 0)) &&
              form_steps(&q, in) == 0;
         if (!ok) {
             json_free(in);
@@ -1181,4 +1186,98 @@ out:
     buf_free(&head);
     buf_free(&doc);
     return k;
+}
+
+/* ---------------- commands agreed in the environment check ---------------- */
+
+static int check_env_commands(pq_t *q, json_value *ans, buf_t *err)
+{
+    static const char *const N[] = {"build", "test", "run", NULL};
+    int i;
+    (void)q;
+    for (i = 0; N[i]; i++) {
+        const char *c = sget(ans, N[i]);
+        if (*c && (!tplan_check_parses(c) || strlen(c) >= 300))
+            buf_printf(err, "- '%s' is not one shell command line: \"%.80s\". Give the exact "
+                            "command, or leave it empty.\n", N[i], c);
+    }
+    return err->len ? -1 : 0;
+}
+
+int planq_env_commands(agent_t *a, const step_t *s)
+{
+    static const char *const FILES[] = {"TINYCODE.md", "README.md", "Makefile", "package.json",
+                                        "Package.swift", "Cargo.toml", "go.mod",
+                                        "pyproject.toml", "CMakeLists.txt", NULL};
+    static const char *const N[] = {"build", "test", "run", NULL};
+    pq_t q;
+    tplan_t *tp = a->tp;
+    buf_t head, ls;
+    json_value *ans, *arg;
+    int k, rc = 0;
+
+    memset(&q, 0, sizeof q);
+    q.a = a;
+    q.what = "environment";
+    q.system = SYSTEM;
+    q.groups = "read";
+    buf_init(&q.qa);
+    buf_init(&q.decided);
+    buf_init(&head);
+    buf_init(&ls);
+    buf_printf(&head, "<task>\n%s\n</task>\n", tp->task ? tp->task : "");
+    buf_puts(&head, "<environment_check>\n");
+    for (k = 0; k < tp->n; k++) {
+        const step_t *e = &tp->steps[k];
+        if (strcmp(e->phase, s->phase) != 0) continue;
+        buf_printf(&head, "%s: %.600s\n", e->title, e->note ? e->note : "");
+        if (e->log && *e->log) buf_printf(&head, "%.1500s\n", e->log);
+    }
+    buf_puts(&head, "</environment_check>\n<project_folder>\n");
+    arg = json_object();
+    json_set(arg, "path", json_string("."));
+    tool_list_dir(arg, &ls);
+    json_free(arg);
+    tool_truncate(&ls, 1500);
+    buf_printf(&head, "%s\n", buf_str(&ls));
+    for (k = 0; FILES[k]; k++) add_file_head(&head, FILES[k], 1500);
+    buf_puts(&head, "</project_folder>\n");
+    q.head = buf_str(&head);
+    ans = pq_ask(&q, "commands of the project", NULL,
+        "The environment check is finished. Now fix the commands this project is built, "
+        "tested and started with. From here on they are the ONLY way the work is built and "
+        "tested: tinycode runs them itself after the code changes, and later steps start "
+        "them by name. Take them from what the check found and from the files above. For a "
+        "project that does not exist yet, give the commands it will have (e.g. `make`, "
+        "`make test`, `./app`) - the implementation then has to make exactly these work. "
+        "One command line each, run in the project folder, exit code 0 = success; a command "
+        "must end by itself. Leave a field empty only when the project has no such thing.",
+        "{\"type\":\"object\",\"properties\":{"
+        "\"build\":{\"type\":\"string\",\"description\":\"Builds the whole project, e.g. make, "
+        "swift build, npm run build\"},"
+        "\"test\":{\"type\":\"string\",\"description\":\"Runs all automated tests, e.g. make "
+        "test, swift test, npm test\"},"
+        "\"run\":{\"type\":\"string\",\"description\":\"Starts the product so that it ends by "
+        "itself (a self-test or --help run), e.g. ./app --selftest\"}},"
+        "\"required\":[\"build\",\"test\"]}",
+        0, check_env_commands);
+    if (ans) {
+        for (k = 0; N[k]; k++) {
+            const char *c = sget(ans, N[k]);
+            if (!*c) continue;
+            tplan_cmd_set(tp, N[k], c);
+            ui_info("  %s: %s", N[k], c);
+        }
+        json_free(ans);
+        if (!tp->ncmds) ui_info("  no commands agreed - the steps keep bash");
+    } else if (q.rc == LLM_EINTR) {
+        rc = LLM_EINTR;
+    } else {
+        ui_info("[no commands agreed - the steps keep bash]");
+    }
+    buf_free(&q.qa);
+    buf_free(&q.decided);
+    buf_free(&head);
+    buf_free(&ls);
+    return rc;
 }

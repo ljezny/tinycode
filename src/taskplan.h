@@ -14,6 +14,7 @@ enum { REQ_PENDING, REQ_VERIFIED, REQ_FAILED, REQ_DEFERRED };
 #define TPLAN_MAX_ITERS 16
 
 #define TPLAN_MAX_PHASES 16
+#define TPLAN_MAX_CMDS 6
 
 typedef struct {
     char key[32];        /* e.g. "environment" */
@@ -87,7 +88,16 @@ typedef struct {
     int nstages;
     char *iter_titles[TPLAN_MAX_ITERS];
     int niters;
+    struct { char name[24]; char cmd[300]; } cmds[TPLAN_MAX_CMDS];
+    int ncmds;             /* the project's agreed commands (build, test, run): the model
+                              starts them by name with the tool "run" */
 } tplan_t;
+
+/* Agreed command of that name, or NULL. */
+const char *tplan_cmd(const tplan_t *tp, const char *name);
+/* Set it ("" removes); steps of the iteration stage of that name without a check get the
+   command as their check. */
+void tplan_cmd_set(tplan_t *tp, const char *name, const char *cmd);
 
 tplan_t *tplan_new(void);
 void tplan_free(tplan_t *tp);

@@ -161,12 +161,17 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   přijme, ale nedodržuje) a platné názvy určuje model: vypíše je
   `curl <server>/api/show -d '{"model":"<model>"}'` v poli `thinking.values`
   (například `low`, `medium`, `xhigh`). Bez nastavení platí výchozí úroveň modelu.
-- **`phase_tools = filter | hide | off`:** skupiny nástrojů podle fáze plánu ze šablony,
-  `(tools: read, write, bash, web)`. Například prostředí má `read, bash` a implementace
-  nemá webové nástroje. Výchozí `filter` posílá po celou dobu plánu **stejný seznam
-  nástrojů**, aby se neztrácela cache. Skupiny hlídá až při volání: nástroj mimo fázi
-  vrátí vysvětlení, které skupiny teď platí. `hide` nástroje mimo fázi ze seznamu
-  vynechá: model jich vidí méně, ale každá změna fáze znamená prefill celé konverzace.
+- **`phase_tools = hide | filter | off`:** skupiny nástrojů podle fáze plánu ze šablony,
+  `(tools: read, write, bash, web)`. `hide`: model dostane jen nástroje svého kroku;
+  je to výchozí, když se kontext mezi kroky čistí (pak se prompt počítá znovu tak jako tak).
+  `filter`: seznam nástrojů je stále stejný a volání mimo fázi tinycode odmítne; výchozí
+  při `step_context = keep`, kde změna seznamu stojí cache. `off`: bez omezení.
+- **Dohodnuté příkazy a nástroj `run`:** kontrola prostředí končí otázkou, kterými příkazy
+  se projekt sestavuje, testuje a spouští (`build`, `test`, `run`). Uloží se do plánu
+  a další kroky je pouštějí jménem, `run(name="build")`. Kroky Implement, Build a Code
+  review proto nemají `bash`. Krok Implement má build jako svou kontrolu: neuzavře se,
+  dokud build neprojde, a samostatný krok Build pak proběhne bez volání modelu. Když se
+  žádné příkazy nedohodnou, kroky si `bash` nechají.
 - **Statistiky rychlosti:** stavový řádek po každé odpovědi ukazuje prefill (dobu do
   prvního tokenu), shodný začátek požadavku s předchozím a tok/s. `/context` navíc
   vypíše průměrný a nejdelší prefill, změřenou rychlost prefillu a od které zprávy se

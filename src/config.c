@@ -170,6 +170,7 @@ int config_set(config_t *c, const char *key, const char *value)
         if (!strcmp(value, "hide")) c->phase_tools = 2;
         else if (!strcmp(value, "filter")) c->phase_tools = 1;
         else c->phase_tools = parse_bool(value);
+        c->phase_tools_set = 1;
 
     } else if (strcmp(key, "update_check") == 0) {
         c->update_check = parse_bool(value);

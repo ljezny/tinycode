@@ -17,4 +17,9 @@ int planq_run(agent_t *a, const char *text);
    ordinary way). */
 int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph);
 
+/* End of the environment check: fix the commands the project is built, tested and
+   started with (the plan's commands; later steps start them with the tool run).
+   0 ok (also when none was agreed), LLM_EINTR interrupted. */
+int planq_env_commands(agent_t *a, const step_t *s);
+
 #endif

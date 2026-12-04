@@ -71,9 +71,9 @@ static const char *DEFAULT_TEMPLATE =
     "\n"
     "## Iteration stages\n"
     "- implement: Implement - write the code for the iteration's requirements.\n"
-    "  (tools: read, write, bash)\n"
+    "  (tools: read, write)\n"
     "- build: Build - build the program and fix all errors and warnings. (run) (auto)\n"
-    "  (tools: read, write, bash)\n"
+    "  (tools: read, write)\n"
     "- test: Test - add or extend tests for the iteration's requirements and run them\n"
     "  until they pass. Then add the checks for these requirements to the product's\n"
     "  self-test and run it. (run) (selftest) (tools: read, write, bash)\n"
@@ -81,7 +81,7 @@ static const char *DEFAULT_TEMPLATE =
     "  correctness against the requirements and acceptance criteria, edge cases and\n"
     "  error handling, readability and naming, duplication, leftover debug code, test\n"
     "  coverage. Fix what you find; if you changed code, rebuild and rerun the tests.\n"
-    "  (readcode) (tools: read, write, bash)\n"
+    "  (readcode) (tools: read, write)\n"
     "\n"
     "## Rules\n"
     "- Each step is small: about 1-5 tool calls.\n"
@@ -118,14 +118,14 @@ static const char *BUGFIX_TEMPLATE =
     "  whole code base (grep, glob) for every other place with the same defect.\n"
     "  (doc rootcause: Root cause; All occurrences; Fix strategy)\n"
     "- fix: Fix - change the code at the root cause and at every occurrence; keep the change\n"
-    "  minimal and do not refactor unrelated code. (tools: read, write, bash)\n"
+    "  minimal and do not refactor unrelated code. (tools: read, write)\n"
     "- verify: Verify - run the reproduction again: it must now PASS (exit 0). Then run the\n"
     "  full build and test suite to check for regressions. (repro) (run) (tools: read, write, bash)\n"
     "- regression: Regression test - turn the reproduction into a permanent automated test\n"
     "  and run the test suite. (run) (tools: read, write, bash)\n"
     "- review: Code review - read every file changed by the fix: root cause really fixed,\n"
     "  all occurrences fixed, no side effects, no debug leftovers. (readcode)\n"
-    "  (tools: read, write, bash)\n"
+    "  (tools: read, write)\n"
     "- docs?: Changelog - note the fix in the changelog or README if the project keeps one.\n"
     "  (tools: read, write, bash)\n"
     "\n"
@@ -184,11 +184,11 @@ static const char *REFACTOR_TEMPLATE =
     "\n"
     "## Iteration stages\n"
     "- change: Change - one small structural change (move, extract, rename, split).\n"
-    "  (tools: read, write, bash)\n"
-    "- build: Build - build, no new warnings. (run) (auto) (tools: read, write, bash)\n"
+    "  (tools: read, write)\n"
+    "- build: Build - build, no new warnings. (run) (auto) (tools: read, write)\n"
     "- test: Test - the FULL test suite passes, not only new tests. (run) (tools: read, write, bash)\n"
     "- review: Code review - read the changed files: behaviour unchanged, no leftovers, names\n"
-    "  consistent. (readcode) (tools: read, write, bash)\n";
+    "  consistent. (readcode) (tools: read, write)\n";
 
 static const char *TASK_TEMPLATE =
     "# Plan template: task\n"
@@ -1285,6 +1285,50 @@ done:
     return rc;
 }
 
+const char *tplan_cmd(const tplan_t *tp, const char *name)
+{
+    int i;
+    for (i = 0; i < tp->ncmds; i++)
+        if (!strcmp(tp->cmds[i].name, name)) return tp->cmds[i].cmd;
+    return NULL;
+}
+
+void tplan_cmd_set(tplan_t *tp, const char *name, const char *cmd)
+{
+    int i, k;
+    if (!name || !*name || strlen(name) >= sizeof tp->cmds[0].name ||
+        strlen(cmd) >= sizeof tp->cmds[0].cmd)
+        return;
+    for (i = 0; i < tp->ncmds && strcmp(tp->cmds[i].name, name); i++) {}
+    if (!*cmd) {
+        if (i < tp->ncmds) {
+            for (; i + 1 < tp->ncmds; i++) tp->cmds[i] = tp->cmds[i + 1];
+            tp->ncmds--;
+        }
+        return;
+    }
+    if (i == tp->ncmds) {
+        if (tp->ncmds >= TPLAN_MAX_CMDS) return;
+        tp->ncmds++;
+        tc_strlcpy(tp->cmds[i].name, name, sizeof tp->cmds[i].name);
+    }
+    tc_strlcpy(tp->cmds[i].cmd, cmd, sizeof tp->cmds[i].cmd);
+    for (k = 0; k < tp->n; k++) { /* the stage of that name is checked by the command */
+        step_t *s = &tp->steps[k];
+        const phase_t *sg;
+        if (strcmp(s->stage, name) != 0 || s->check || s->status == STEP_DONE) continue;
+        sg = tplan_step_phase(tp, s);
+        if (sg && sg->run && !sg->readcode) s->check = xstrdup(cmd);
+        /* the stage before a build that tinycode runs itself (auto) is checked by the
+           same command: the work on the code goes on in one conversation until it
+           builds, and the build step then passes without a model call */
+        if (sg && sg->run && sg->autorun && k > 0 && tp->steps[k - 1].iter == s->iter &&
+            tp->steps[k - 1].stage[0] && !tp->steps[k - 1].check &&
+            tp->steps[k - 1].status != STEP_DONE)
+            tp->steps[k - 1].check = xstrdup(cmd);
+    }
+}
+
 json_value *tplan_to_json(const tplan_t *tp)
 {
     json_value *j = json_object(), *arr = json_array();
@@ -1352,6 +1396,13 @@ json_value *tplan_to_json(const tplan_t *tp)
     }
     if (tp->notes && *tp->notes) json_set(j, "notes", json_string(tp->notes));
     if (tp->selftest[0]) json_set(j, "selftest", json_string(tp->selftest));
+    if (tp->ncmds) {
+        json_value *c = json_object();
+        int ci;
+        for (ci = 0; ci < tp->ncmds; ci++)
+            json_set(c, tp->cmds[ci].name, json_string(tp->cmds[ci].cmd));
+        json_set(j, "commands", c);
+    }
     if (tp->nphases) {
         json_value *ph = json_array();
         for (i = 0; i < tp->nphases; i++) {
@@ -1471,6 +1522,16 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         return NULL;
     }
     tp->next_id = maxid + 1;
+    {
+        const json_value *c = json_get(j, "commands"), *x;
+        for (x = c && c->type == JSON_OBJECT ? c->u.kids.head : NULL; x; x = x->next)
+            if (x->type == JSON_STRING && x->key && tp->ncmds < TPLAN_MAX_CMDS &&
+                strlen(x->key) < sizeof tp->cmds[0].name) {
+                tc_strlcpy(tp->cmds[tp->ncmds].name, x->key, sizeof tp->cmds[0].name);
+                tc_strlcpy(tp->cmds[tp->ncmds].cmd, x->u.str.s, sizeof tp->cmds[0].cmd);
+                tp->ncmds++;
+            }
+    }
     return tp;
 }
 
@@ -2674,6 +2735,12 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
         for (i = 0; i < tp->nreq; i++)
             buf_printf(out, "%s %s: %s | acceptance: %s\n", req_mark(tp->reqs[i].status),
                        tp->reqs[i].id, tp->reqs[i].text, tp->reqs[i].acceptance);
+    }
+    if (tp->ncmds) {
+        buf_puts(out, "\nCommands of the project, fixed in the environment check - start them "
+                      "with the tool run (name), do not type them yourself:\n");
+        for (i = 0; i < tp->ncmds; i++)
+            buf_printf(out, "- %s: `%s`\n", tp->cmds[i].name, tp->cmds[i].cmd);
     }
     if (tp->selftest[0])
         buf_printf(out, "\nSelf-test of the product: `%s` - it prints \"R1 PASS\" or \"R1 FAIL: "

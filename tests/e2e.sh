@@ -190,12 +190,14 @@ check "outline: only that definition" hasnt "$T/log/req_3.json" 'filler 150'
 # 4d. planning has a lookup budget: it organises the work, it does not do it
 setup planlook
 echo "x" > "$T/work/a.txt"
+mkdir -p "$T/work/.tinycode/plan-templates"
+printf '## Phases\n- prep: Preparation - tools\n- analysis: Analysis - look (doc analysis: Current state)\n- design: Design - decide\n- iterations: Iterations - work (iterative)\n- verification: Verification - check (verify)\n' > "$T/work/.tinycode/plan-templates/feature.md"
 resp_tool "$S/resp_1" p1 answer '{"title":"Look","requirements":[{"text":"it plays","acceptance":"./play prints ok"}]}'
 resp_tool "$S/resp_2" t1 read_file '{"path":"a.txt"}'
 resp_tool "$S/resp_3" t2 read_file '{"path":"a.txt","limit":5}'
 resp_tool "$S/resp_4" p2 answer '{"build":"true","test":"true"}'
 resp_tool "$S/resp_5" p3 answer '{"iterations":[{"title":"Play","covers":["r1"]}]}'
-resp_tool "$S/resp_6" p4 answer '{"environment":{"detail":"cc","done_when":"cc works"},"analysis":[{"title":"Look","detail":"look","done_when":"seen"},{"title":"More","detail":"again","done_when":"seen twice"}],"design":"[{\"detail\":\"pick\",\"done_when\":\"picked\"}]"}'
+resp_tool "$S/resp_6" p4 answer '{"prep":{"detail":"cc","done_when":"cc works"},"analysis":[{"title":"Look","detail":"look","done_when":"seen"},{"title":"More","detail":"again","done_when":"seen twice"}],"design":"[{\"detail\":\"pick\",\"done_when\":\"picked\"}]"}'
 start_mock "plan_budget = 1"
 run_tc --mode auto -p "/plan feature it should play"
 stop_mock
@@ -1048,11 +1050,11 @@ check "phases: checklist grouped" has "$T/err" 'Analysis of the current state'
 setup sdlc
 resp_tool "$S/resp_1" q1 answer '{"title":"Calc","questions":["Support decimals?"],"requirements":[{"text":"adds","acceptance":"prints 5"}]}'
 resp_tool "$S/resp_2" p1 answer '{"title":"Calc","requirements":[{"text":"adds two numbers","acceptance":"./calc 2 + 3 prints 5"}]}'
-resp_tool "$S/resp_3" p2 answer '{"build":"true","test":"test -f calc.c"}'
-resp_tool "$S/resp_4" p3 answer '{"iterations":[{"title":"Addition","covers":["R1"],"detail":"calc.c","test":"./calc 2 + 3"}]}'
-resp_tool "$S/resp_5" p4 answer '{"environment":[{"title":"Check cc","done_when":"cc works"}],"analysis":[{"title":"Look around","done_when":"dir listed"}],"design":[{"title":"Pick files","done_when":"calc.c decided"}]}'
-resp_text "$S/resp_6" "cc 15"
-yes 7
+resp_tool "$S/resp_3" p3 answer '{"iterations":[{"title":"Addition","covers":["R1"],"detail":"calc.c","test":"./calc 2 + 3"}]}'
+resp_tool "$S/resp_4" p4 answer '{"environment":[{"title":"Check cc","done_when":"cc works"}],"analysis":[{"title":"Look around","done_when":"dir listed"}],"design":[{"title":"Pick files","done_when":"calc.c decided"}]}'
+resp_text "$S/resp_5" "cc 15"
+yes 6
+resp_tool "$S/resp_7" p2 answer '{"build":"true","test":"test -f calc.c"}'
 resp_tool "$S/resp_8" a1 answer '{"text":"Empty directory, nothing to reuse."}'
 resp_tool "$S/resp_9" a2 answer '{"text":"None yet, the folder is empty."}'
 resp_tool "$S/resp_10" a3 answer '{"text":"Only cc is available here."}'
@@ -1078,11 +1080,17 @@ run_tc_stdin '/plan feature kalkulacka\nno decimals\ny\n/exit\n'
 stop_mock
 check "sdlc: question asked" has "$T/out" 'Q1: Support decimals?'
 check "sdlc: answer sent" has "$T/log/req_2.json" 'A: no decimals'
-check "sdlc: stages named with the iterations" has "$T/log/req_4.json" 'Implement -> Build -> Test -> Code review'
-check "sdlc: commands asked for" has "$T/log/req_3.json" 'tinycode runs them'
+check "sdlc: stages named with the iterations" has "$T/log/req_3.json" 'Implement -> Build -> Test -> Code review'
+check "sdlc: commands agreed after the environment check" has "$T/log/req_7.json" 'fix the commands this project is built'
+check "sdlc: commands not asked while planning" hasnt "$T/log/req_3.json" 'With which commands'
+check "sdlc: implementing is checked by the build" has "$T/work/plans/calc.md" 'Implement: Addition'
+check "sdlc: commands kept in the plan" has "$T/work/plans/calc.json" '"commands":{"build":"true","test":"test -f calc.c"}'
+check "sdlc: run tool offered afterwards" has "$T/log/req_16.json" '"name":"run","description"'
+check "sdlc: implementing has no bash" hasnt "$T/log/req_16.json" '"name":"bash","description"'
+check "sdlc: commands shown to the step" has "$T/log/req_16.json" 'start them with the tool run'
 check "sdlc: the user is asked once" hasnt "$T/log/req_2.json" '"questions":{'
 check "sdlc: requirements shown" has "$T/out" 'R1'
-check "sdlc: step 1 given" has "$T/log/req_6.json" 'Do step 1 now: Check cc'
+check "sdlc: step 1 given" has "$T/log/req_5.json" 'Do step 1 now: Check cc'
 check "sdlc: document asked by sections" has "$T/log/req_8.json" 'Write the section \\"Current state\\"'
 check "sdlc: earlier sections carried on" has "$T/log/req_9.json" 'Empty directory, nothing to reuse'
 check "sdlc: each section in a fresh context" hasnt "$T/log/req_9.json" '"tool_use"'
@@ -1364,32 +1372,33 @@ resp_tool "$S/resp_1" p0 answer '{"title":"Missing","symptom":"fixed.txt is miss
 resp_tool "$S/resp_2" p1 answer '{"environment":[{"title":"env","done_when":"ok"}],"reproduce":[{"title":"Reproduce","done_when":"fails"}],"rootcause":[{"title":"Root cause","done_when":"found"}],"fix":[{"title":"Fix","done_when":"fixed"}],"verify":[{"title":"Verify","done_when":"passes"}],"regression":[{"title":"Regression test","done_when":"test"}],"review":[{"title":"Review","done_when":"read"}]}'
 resp_text "$S/resp_3" "sh ok"
 yes 4
-resp_tool "$S/resp_5" d1 write_file '{"path":"plans/missing.bug.md","content":"# Bug\n## Symptom\nfixed.txt is missing\n## Expected behaviour\nfile exists\n## Reproduction\ntest -f fixed.txt\n"}'
-resp_text "$S/resp_6" "described"
-yes 7
-resp_tool "$S/resp_8" b1 bash '{"command":"test -f fixed.txt"}'
-resp_text "$S/resp_9" "reproduced: exit 1"
-yes 10
-resp_tool "$S/resp_11" c1 answer '{"text":"nobody creates the file fixed.txt"}'
-resp_tool "$S/resp_12" c2 answer '{"text":"only here, nowhere else in the project"}'
-resp_tool "$S/resp_13" c3 answer '{"text":"create the file fixed.txt"}'
-resp_tool "$S/resp_14" w1 write_file '{"path":"fixed.txt","content":"ok"}'
-resp_text "$S/resp_15" "created"
-yes 16
-resp_tool "$S/resp_17" b2 bash '{"command":"true"}'
-resp_text "$S/resp_18" "tests pass"
-yes 19
-resp_tool "$S/resp_20" b3 bash '{"command":"test -f fixed.txt"}'
-resp_text "$S/resp_21" "repro passes"
-yes 22
-resp_tool "$S/resp_23" b4 bash '{"command":"true"}'
-resp_text "$S/resp_24" "regression test runs"
-yes 25
-resp_text "$S/resp_26" "reviewed"
-yes 27
-resp_tool "$S/resp_28" r1 read_file '{"path":"fixed.txt"}'
-resp_text "$S/resp_29" "fix is right"
-yes 30
+resp_tool "$S/resp_5" c1 answer '{"build":"","test":""}'
+resp_tool "$S/resp_6" d1 write_file '{"path":"plans/missing.bug.md","content":"# Bug\n## Symptom\nfixed.txt is missing\n## Expected behaviour\nfile exists\n## Reproduction\ntest -f fixed.txt\n"}'
+resp_text "$S/resp_7" "described"
+yes 8
+resp_tool "$S/resp_9" b1 bash '{"command":"test -f fixed.txt"}'
+resp_text "$S/resp_10" "reproduced: exit 1"
+yes 11
+resp_tool "$S/resp_12" c1 answer '{"text":"nobody creates the file fixed.txt"}'
+resp_tool "$S/resp_13" c2 answer '{"text":"only here, nowhere else in the project"}'
+resp_tool "$S/resp_14" c3 answer '{"text":"create the file fixed.txt"}'
+resp_tool "$S/resp_15" w1 write_file '{"path":"fixed.txt","content":"ok"}'
+resp_text "$S/resp_16" "created"
+yes 17
+resp_tool "$S/resp_18" b2 bash '{"command":"true"}'
+resp_text "$S/resp_19" "tests pass"
+yes 20
+resp_tool "$S/resp_21" b3 bash '{"command":"test -f fixed.txt"}'
+resp_text "$S/resp_22" "repro passes"
+yes 23
+resp_tool "$S/resp_24" b4 bash '{"command":"true"}'
+resp_text "$S/resp_25" "regression test runs"
+yes 26
+resp_text "$S/resp_27" "reviewed"
+yes 28
+resp_tool "$S/resp_29" r1 read_file '{"path":"fixed.txt"}'
+resp_text "$S/resp_30" "fix is right"
+yes 31
 start_mock "mode = auto"
 run_tc_stdin '/plan bug fixed.txt chybi\ny\n/exit\n'
 stop_mock
@@ -1399,15 +1408,15 @@ check "bugfix: told not to guess the cause" has "$T/log/req_1.json" 'do NOT gues
 check "bugfix: phases described in the steps form" has "$T/log/req_2.json" 'reproduce: Reproduce - write the smallest command'
 check "bugfix: symptom travels with the task" has "$T/work/plans/missing.json" 'Symptom: fixed.txt is missing'
 check "bugfix: type not asked when given" hasnt "$T/log/req_1.json" 'What kind of work'
-check "bugfix: repro must fail hint" has "$T/log/req_5.json" 'reproduction that FAILS'
-check "bugfix: repro demanded before closing" has "$T/log/req_8.json" 'Step 2 is not finished: Phase Reproduce needs a reproduction that FAILS'
+check "bugfix: repro must fail hint" has "$T/log/req_6.json" 'reproduction that FAILS'
+check "bugfix: repro demanded before closing" has "$T/log/req_9.json" 'Step 2 is not finished: Phase Reproduce needs a reproduction that FAILS'
 check "bugfix: repro saved" has "$T/work/plans/missing.json" '"repro":"test -f fixed.txt"'
-check "bugfix: repro must pass again" has "$T/log/req_20.json" 'exactly `test -f fixed.txt`'
-check "bugfix: review must read fix" has "$T/log/req_28.json" 'read_file these changed files first: fixed.txt'
-check "bugfix: root cause asked by sections" has "$T/log/req_12.json" 'Write the section \\"All occurrences\\"'
+check "bugfix: repro must pass again" has "$T/log/req_21.json" 'exactly `test -f fixed.txt`'
+check "bugfix: review must read fix" has "$T/log/req_29.json" 'read_file these changed files first: fixed.txt'
+check "bugfix: root cause asked by sections" has "$T/log/req_13.json" 'Write the section \\"All occurrences\\"'
 check "bugfix: root cause document written" has "$T/work/plans/missing.rootcause.md" '## Fix strategy'
 check "bugfix: complete" has "$T/out" 'plan complete'
-check "bugfix: no extra requests" [ ! -f "$T/log/req_31.json" ]
+check "bugfix: no extra requests" [ ! -f "$T/log/req_32.json" ]
 check "bugfix: type in json" has "$T/work/plans/missing.json" '"type":"bugfix"'
 
 # 40b. /plan task: check -> do -> confirm; the confirm step's command is run by tinycode
@@ -1434,6 +1443,26 @@ check "ptask: complete" has "$T/out" 'plan complete'
 check "ptask: no extra requests" [ ! -f "$T/log/req_9.json" ]
 check "ptask: type in json" has "$T/work/plans/mk.json" '"type":"task"'
 
+# 40c. agreed commands: started by name with the tool run, in a step that has no bash
+setup runtool
+mkdir -p "$T/work/plans"
+printf '{"title":"RT","type":"feature","commands":{"build":"echo BUILT-OK"},"phases":[{"key":"impl","title":"Implementation","desc":"y","tools":"read,write"}],"steps":[{"id":1,"phase":"impl","title":"Code","done_when":"built","status":"pending"},{"id":2,"phase":"impl","title":"More","done_when":"x","status":"done"}]}' > "$T/work/plans/rt.json"
+resp_tool "$S/resp_1" r1 run '{"name":"build"}'
+resp_tool "$S/resp_2" r2 run '{"name":"deploy"}'
+resp_tool "$S/resp_3" r3 bash '{"command":"echo typed"}'
+resp_text "$S/resp_4" "built"
+yes 5
+start_mock "mode = auto"
+run_tc -p "/plan resume rt"
+stop_mock
+check "runtool: run offered" has "$T/log/req_1.json" '"name":"run","description"'
+check "runtool: bash hidden in the step" hasnt "$T/log/req_1.json" '"name":"bash","description"'
+check "runtool: commands listed for the step" has "$T/log/req_1.json" 'build: `echo BUILT-OK`'
+check "runtool: agreed command run" has "$T/log/req_2.json" 'BUILT-OK'
+check "runtool: unknown name refused" has "$T/log/req_3.json" "no agreed command named 'deploy'"
+check "runtool: typed command refused" has "$T/log/req_4.json" 'not available in the current plan phase'
+check "runtool: plan completes" has "$T/err" 'plan complete'
+
 # 41. download saves the file unchanged
 setup download
 printf '200\nContent-Type: application/octet-stream\n\nBINARY\001\002DATA' > "$S/resp_1"
@@ -1457,7 +1486,7 @@ check "ptypes: task listed" has "$T/out" '- task: a concrete operational task'
 setup smallm
 mkdir -p "$T/work/plans" "$T/work/src"
 printf 'int helper(void)\n{\n    return 1;\n}\n' > "$T/work/src/main.c"
-printf '{"title":"S","task":"small model task","type":"feature","phases":[{"key":"environment","title":"Environment check","desc":"x","tools":"read,bash"},{"key":"impl","title":"Implementation","desc":"y","tools":"read,write,bash"}],"steps":[{"id":1,"phase":"environment","title":"Check","done_when":"cc runs","status":"pending"},{"id":2,"phase":"impl","title":"Write","done_when":"a.txt exists","status":"pending"}]}' > "$T/work/plans/s.json"
+printf '{"title":"S","task":"small model task","type":"feature","phases":[{"key":"prep","title":"Environment check","desc":"x","tools":"read,bash"},{"key":"impl","title":"Implementation","desc":"y","tools":"read,write,bash"}],"steps":[{"id":1,"phase":"prep","title":"Check","done_when":"cc runs","status":"pending"},{"id":2,"phase":"impl","title":"Write","done_when":"a.txt exists","status":"pending"}]}' > "$T/work/plans/s.json"
 resp_tool "$S/resp_1" b1 bash '{"command":"echo checked"}'
 resp_tool "$S/resp_2" g1 web_fetch '{"url":"http://example.invalid/"}'
 resp_text "$S/resp_3" "cc ok"
@@ -1466,6 +1495,7 @@ resp_tool "$S/resp_5" w1 write_file '{"path":"a.txt","content":"x"}'
 resp_text "$S/resp_6" "a.txt written"
 yes 7
 start_mock "mode = auto
+phase_tools = filter
 mock.think = auto"
 run_tc -p "/plan resume s"
 stop_mock

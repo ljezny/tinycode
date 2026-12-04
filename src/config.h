@@ -42,6 +42,7 @@ typedef struct {
                               (selftest.png); 0 for models that cannot see images */
     int web_tools;         /* GitHub / web_fetch tools enabled */
     char github_token[256];
+    int phase_tools_set;   /* phase_tools given in the config */
     int phase_tools;       /* 0 off, 1 filter (enforce on call), 2 hide (also unlisted) */
     char step_context[8];  /* "auto", "keep", "fresh": reset context at plan step ends */
     int repo_map;          /* put a project map into the system prompt */

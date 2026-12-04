@@ -176,6 +176,15 @@ static const char *GOAL_SCHEMA =
     "\"summary\":{\"type\":\"string\",\"description\":\"What was achieved or what blocks you\"}"
     "},\"required\":[\"status\",\"summary\"]}";
 
+static const char *RUN_DESC =
+    "Start one of the project's agreed commands by its name (e.g. build, test, run). The "
+    "commands were fixed in the environment check and are listed in the plan status; "
+    "tinycode runs the command and returns its output and exit code. The way to build and "
+    "test in steps that have no bash.";
+static const char *RUN_SCHEMA =
+    "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":"
+    "\"Name of the command: build, test or run\"}},\"required\":[\"name\"]}";
+
 static const char *DONE_DESC =
     "Finish the current plan step: call it as soon as the step's work is done, instead of "
     "running anything again. Give a 'check' command when one can prove the step; tinycode "
@@ -307,6 +316,7 @@ json_value *tools_json_for(int flags, const char *groups)
         json_push(arr, mk_tool(SKILL_TOOL.name, SKILL_TOOL.description, SKILL_TOOL.schema));
     if (flags & TOOLS_TASKS) {
         json_push(arr, mk_tool("step_done", DONE_DESC, DONE_SCHEMA));
+        if (flags & TOOLS_RUN) json_push(arr, mk_tool("run", RUN_DESC, RUN_SCHEMA));
         if (flags & TOOLS_ASK) json_push(arr, mk_tool("ask_user", ASK_DESC, ASK_SCHEMA));
     }
     if (flags & TOOLS_GOAL) json_push(arr, mk_tool(GOAL_TOOL_NAME, GOAL_DESC, GOAL_SCHEMA));
