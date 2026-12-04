@@ -2,6 +2,7 @@
 #include "tools.h"
 #include "../compat.h"
 #include "../pdf.h"
+#include "../repomap.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -22,6 +23,9 @@ static int need_str(const json_value *in, const char *key, const char **val, buf
     }
     return 0;
 }
+
+static int read_symbol(const char *p, const char *sym, const char *data, size_t len, buf_t *out);
+static int read_outline(const char *p, const char *data, size_t len, buf_t *out);
 
 /* Append lines offset.. (at most limit) of text with cat -n style numbers. */
 static void number_lines(const char *data, size_t len, long offset, long limit, buf_t *out)
@@ -145,6 +149,18 @@ int tool_read_file(const json_value *in, buf_t *out)
         buf_puts(out, "(empty file)");
         free(data);
         return 0;
+    }
+    {
+        const char *sym = json_get_str(in, "symbol", NULL);
+        if (sym && *sym) {
+            int rc = read_symbol(p, sym, data, len, out);
+            free(data);
+            return rc;
+        }
+        if (!json_get(in, "offset") && !json_get(in, "limit") && read_outline(p, data, len, out)) {
+            free(data);
+            return 0;
+        }
     }
     number_lines(data, len, offset, limit, out);
     free(data);
@@ -302,6 +318,147 @@ static void show_lines(const char *data, size_t len, long first, long last, buf_
         lineno++;
         s = nl ? nl + 1 : end;
     }
+}
+
+#define OUTLINE_HEAD 40
+
+static const char *path_ext(const char *p)
+{
+    const char *slash = strrchr(p, '/'), *dot = strrchr(p, '.');
+    return dot && (!slash || dot > slash) ? dot + 1 : "";
+}
+
+static long count_lines(const char *data, size_t len)
+{
+    long n = 0;
+    size_t i;
+    for (i = 0; i < len; i++)
+        if (data[i] == '\n') n++;
+    if (len && data[len - 1] != '\n') n++;
+    return n;
+}
+
+/* start of line n (1-based) of text, or its end */
+static const char *line_at(const char *data, size_t len, long n)
+{
+    const char *s = data, *end = data + len;
+    while (n > 1 && s < end) {
+        const char *nl = memchr(s, '\n', (size_t)(end - s));
+        if (!nl) return end;
+        s = nl + 1;
+        n--;
+    }
+    return s;
+}
+
+static int line_indent(const char *s, const char *end)
+{
+    int n = 0;
+    while (s < end && (*s == ' ' || *s == '\t')) n += *s == '\t' ? 4 : 1, s++;
+    return s < end && *s != '\n' && *s != '\r' ? n : -1; /* -1: a blank line */
+}
+
+/* Last line of the definition that starts at line `from`: the matching closing brace when
+   it opens one within three lines, otherwise the line before the next one that is not
+   indented deeper (Python, Ruby). At most 400 lines. */
+static long def_end(const char *data, size_t len, long from, long total)
+{
+    const char *end = data + len, *s = line_at(data, len, from), *p;
+    int ind = line_indent(s, end), depth = 0, opened = 0;
+    long line = from, last = from;
+    for (p = s; p < end && line < from + 400; p++) {
+        if (*p == '{') depth++, opened = 1;
+        else if (*p == '}' && opened && --depth == 0) return line;
+        else if (*p == '\n') {
+            line++;
+            if (!opened && line > from + 3) break;
+        }
+    }
+    if (opened) return line < total ? line : total;
+    for (line = from + 1, p = line_at(data, len, from + 1); p < end && line < from + 400; line++) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        int li = line_indent(p, end);
+        if (li >= 0 && li <= ind) break;
+        if (li >= 0) last = line;
+        p = nl ? nl + 1 : end;
+    }
+    return last;
+}
+
+/* read_file symbol=...: the lines of one definition */
+static int read_symbol(const char *p, const char *sym, const char *data, size_t len, buf_t *out)
+{
+    buf_t syms;
+    const char *s;
+    size_t sl = strlen(sym);
+    long total = count_lines(data, len), first = 0, others[8];
+    int nother = 0, i;
+    buf_init(&syms);
+    repomap_symbols(path_ext(p), data, len, 1, -1, &syms);
+    for (s = buf_str(&syms); s && *s;) {
+        const char *e = strchr(s, ','), *colon;
+        size_t n = e ? (size_t)(e - s) : strlen(s);
+        colon = memchr(s, ':', n);
+        if (colon && (size_t)(colon - s) == sl && !memcmp(s, sym, sl)) {
+            long ln = atol(colon + 1);
+            if (!first) first = ln;
+            else if (nother < 8) others[nother++] = ln;
+        }
+        if (!e) break;
+        s = e + 1;
+        while (*s == ' ') s++;
+    }
+    if (!first) {
+        buf_printf(out, "Error: no definition named '%s' in %s.", sym, p);
+        if (syms.len) buf_printf(out, " It has: %s", buf_str(&syms));
+        buf_free(&syms);
+        return -1;
+    }
+    buf_free(&syms);
+    {
+        long from = first, to = def_end(data, len, first, total);
+        while (from > 1 && first - from < 12) { /* the comment right above belongs to it */
+            const char *l = line_at(data, len, from - 1), *le = data + len;
+            while (l < le && (*l == ' ' || *l == '\t')) l++;
+            if (l < le && (*l == '/' || *l == '*' || *l == '#' || *l == '@')) from--;
+            else break;
+        }
+        buf_printf(out, "[%s, definition %s: lines %ld-%ld of %ld]\n", p, sym, from, to, total);
+        show_lines(data, len, from, to, out);
+        if (nother) {
+            buf_printf(out, "(the name is also defined at line%s", nother > 1 ? "s" : "");
+            for (i = 0; i < nother; i++) buf_printf(out, "%s %ld", i ? "," : "", others[i]);
+            buf_puts(out, " - read those with offset/limit)");
+        }
+    }
+    return 0;
+}
+
+/* A long source file read without a range: its start and its definitions, not the whole
+   text. Returns 0 when the file is not one to outline. */
+static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
+{
+    buf_t syms;
+    long total, max = tool_outline_lines();
+    int n;
+    if (max <= 0 || !repomap_is_source(p)) return 0;
+    total = count_lines(data, len);
+    if (total <= max) return 0;
+    buf_init(&syms);
+    n = repomap_symbols(path_ext(p), data, len, 1, -1, &syms);
+    if (n <= 0 || syms.len > 6000) {
+        buf_free(&syms);
+        return 0;
+    }
+    buf_printf(out, "[%s has %ld lines - too long to return whole. Below: its first %d lines, "
+                    "then its definitions with their line numbers.]\n", p, total, OUTLINE_HEAD);
+    show_lines(data, len, 1, OUTLINE_HEAD, out);
+    buf_printf(out, "...\nDefinitions (name:line): %s\n", buf_str(&syms));
+    buf_printf(out, "You have NOT seen lines %d-%ld. Read what you need: read_file with "
+                    "symbol=\"name\" for one definition, or with offset and limit for a range.",
+               OUTLINE_HEAD + 1, total);
+    buf_free(&syms);
+    return 1;
 }
 
 /* One line of text starting at s: its end, and its part without the surrounding blanks. */

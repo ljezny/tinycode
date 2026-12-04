@@ -25,13 +25,16 @@ static const tool_def TOOLS[] = {
      "},\"required\":[\"command\"]}",
      0, tool_bash, 0},
     {"read_file",
-     "Read a file. Text output lines are prefixed with line numbers (cat -n style); "
-     "use offset/limit for large files. Images (PNG, JPEG, GIF, WebP) are returned as "
+     "Read a file. Text output lines are prefixed with line numbers (cat -n style). A long "
+     "source file comes back as an outline: its first lines and its definitions with line "
+     "numbers - then read the part you need with symbol (one function, class or type by "
+     "name) or with offset/limit. Images (PNG, JPEG, GIF, WebP) are returned as "
      "images you can see, e.g. screenshots or diagrams. PDFs are returned as extracted "
      "text (no OCR, so scanned pages have none), one '--- page N ---' header per page; "
      "use pages to pick pages.",
      "{\"type\":\"object\",\"properties\":{"
      "\"path\":{\"type\":\"string\",\"description\":\"File path\"},"
+     "\"symbol\":{\"type\":\"string\",\"description\":\"Name of one function, class or type: only its lines are returned\"},"
      "\"offset\":{\"type\":\"integer\",\"description\":\"1-based line to start at\"},"
      "\"limit\":{\"type\":\"integer\",\"description\":\"Max lines to return (default: what fits the context, at most 2000)\"},"
      "\"pages\":{\"type\":\"string\",\"description\":\"PDF only: page or range, e.g. \\\"3\\\" or \\\"2-5\\\" (default all)\"}"
@@ -424,6 +427,8 @@ static long g_read_lines = 2000;
 static int g_grep_matches = 200, g_glob_results = 500;
 static size_t g_result_limit = 100000;
 
+static long g_outline_lines = 600;
+static int g_outline_on = 1;
 static long clampl(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 void tool_set_context(long tokens)
@@ -433,11 +438,15 @@ void tool_set_context(long tokens)
     g_grep_matches = (int)clampl(tokens / 650, 40, 200);   /* 32k: 50 */
     g_glob_results = (int)clampl(tokens / 330, 80, 500);   /* 32k: 99 */
     g_result_limit = (size_t)clampl(tokens * 4 / 10, 8000, 100000); /* 10%; 32k: 13 kB */
+    g_outline_lines = clampl(tokens / 384, 120, 600);      /* 32k: 120, 64k: 170 */
 }
 long tool_read_lines(void) { return g_read_lines; }
 int tool_grep_matches(void) { return g_grep_matches; }
 int tool_glob_results(void) { return g_glob_results; }
 size_t tool_result_limit(void) { return g_result_limit; }
+
+long tool_outline_lines(void) { return g_outline_on ? g_outline_lines : 0; }
+void tool_set_outline(int on) { g_outline_on = on; }
 
 void tool_set_output_dir(const char *dir)
 {

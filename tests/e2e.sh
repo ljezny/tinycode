@@ -169,6 +169,24 @@ check "tidy: command output kept" has "$T/log/req_5.json" 'line040 marker'
 check "tidy: older output dropped" has "$T/log/req_6.json" 'the same command was run again later'
 check "tidy: newest output kept once" [ "$(grep -o 'line040 marker' "$T/log/req_6.json" | wc -l | tr -d ' ')" = 1 ]
 
+# 4c. a long source file is read as an outline, one definition by name
+setup outline
+{ printf 'final class Player {\n    func load() {\n        work()\n    }\n'
+  i=1; while [ $i -le 200 ]; do printf '    // filler %03d\n' $i; i=$((i + 1)); done
+  printf '    func play() {\n        sound()\n    }\n}\n'; } > "$T/work/P.swift"
+resp_tool "$S/resp_1" t1 read_file '{"path":"P.swift"}'
+resp_tool "$S/resp_2" t2 read_file '{"path":"P.swift","symbol":"play"}'
+resp_text "$S/resp_3" "Outline done."
+start_mock "mock.context_limit = 32768"
+run_tc --mode auto -p "go"
+stop_mock
+check "outline: exit 0" [ "$RC" = 0 ]
+check "outline: definitions listed" has "$T/log/req_2.json" 'Definitions (name:line): Player:1, load:2, play:205'
+check "outline: the rest is not sent" hasnt "$T/log/req_2.json" 'filler 150'
+check "outline: says what was not seen" has "$T/log/req_2.json" 'You have NOT seen lines 41-208'
+check "outline: definition by name" has "$T/log/req_3.json" 'sound()'
+check "outline: only that definition" hasnt "$T/log/req_3.json" 'filler 150'
+
 # 5. /goal: continues until goal_status done
 setup goal
 resp_tool "$S/resp_1" g1 write_file '{"path":"g.txt","content":"goal"}'

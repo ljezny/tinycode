@@ -17,4 +17,7 @@ int repomap_build(const char *root, const char *sub, size_t budget, int with_lin
 int repomap_symbols(const char *ext, const char *text, size_t len, int with_lines,
                     int max, buf_t *out);
 
+/* 1 when the path's extension is one of the source files the map knows. */
+int repomap_is_source(const char *path);
+
 #endif

@@ -59,6 +59,10 @@ long tool_read_lines(void);
 int tool_grep_matches(void);
 int tool_glob_results(void);
 size_t tool_result_limit(void);
+/* A source file longer than this many lines is returned by read_file as an outline (its
+   start and its definitions) unless a part is asked for; 0 = never. */
+long tool_outline_lines(void);
+void tool_set_outline(int on);
 void tool_set_output_dir(const char *dir);
 const char *tool_output_dir(void);
 /* Expand "~/" and return malloc'd path. */

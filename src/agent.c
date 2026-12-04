@@ -1081,6 +1081,11 @@ static void set_output_limit(agent_t *a)
     if (lim < 6000) lim = 6000;
     tool_set_output_limit((size_t)lim);
     tool_set_context(p->context_limit);
+    {   /* a code review reads the changed files whole, not as outlines */
+        step_t *cur = a->tp && tplan_is_open(a->tp) && !a->plan_mode ? tplan_current(a->tp) : NULL;
+        const phase_t *ph = cur ? tplan_step_phase(a->tp, cur) : NULL;
+        tool_set_outline(!(ph && ph->readcode));
+    }
 }
 
 /* ---- history: what the conversation no longer needs ---- */
@@ -1168,7 +1173,8 @@ static void history_tidy(agent_t *a)
                                 "it]");
                     break;
                 }
-                if (json_get_num(jin, "offset", 1) == off && json_get_num(jin, "limit", 0) == lim) {
+                if (json_get_num(jin, "offset", 1) == off && json_get_num(jin, "limit", 0) == lim &&
+                    !strcmp(json_get_str(jin, "symbol", ""), json_get_str(in, "symbol", ""))) {
                     tidy_result(c[i].res, TIDY_MARK "the same part of the file was read again "
                                 "later - see the newer read below]");
                     break;

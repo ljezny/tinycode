@@ -279,6 +279,8 @@ int repomap_symbols(const char *ext, const char *text, size_t len, int with_line
     return count;
 }
 
+int repomap_is_source(const char *path) { return is_source(path); }
+
 /* ---- .gitignore (simple subset: names, dir/, *.ext, path/prefix) ---- */
 typedef struct {
     char **pat;

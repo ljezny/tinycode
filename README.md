@@ -234,6 +234,12 @@ konverzace sama shrne, a to i uprostřed dlouhé práce s nástroji (pak model p
 při 32k kontextu 256 řádků (při 200k 1562, nejvýš 2000) a na konci řekne, kolik řádků zbývá,
 `grep` vrátí 50 shod (nejvýš 200), `glob` 99 cest (nejvýš 500).
 
+**Osnova místo celého souboru:** delší zdrojový soubor (při 32k kontextu nad 120 řádků, při
+64k nad 170, nejvýš 600) vrátí `read_file` bez `offset`/`limit` jako osnovu: prvních 40 řádků
+a seznam definic s čísly řádků. Jednu funkci, třídu nebo typ pak model přečte jménem,
+`read_file(path, symbol="load")`, nebo rozsah přes `offset`/`limit`. V kroku Code review se
+soubory čtou celé.
+
 **Úklid historie:** před každým požadavkem tinycode z konverzace vyhodí, co je na disku nebo
 níž v konverzaci: obsah už zapsaného `write_file`, výpis souboru, který se od čtení změnil nebo
 byl přečten znovu, a výstup příkazu, který běžel znovu. Na místě zůstane krátká poznámka

@@ -820,6 +820,45 @@ static void test_tools(void)
     }
     CHECK(run(tool_edit_file, "{\"path\":\"dup.txt\",\"old_string\":\"\",\"new_string\":\"q\"}", &out) != 0);
 
+    {   /* a long source file comes back as an outline; one definition by name */
+        buf_t src;
+        int k;
+        buf_init(&src);
+        buf_puts(&src, "import Foundation\n\n/// A player.\nfinal class Player {\n    var n = 0\n\n");
+        buf_puts(&src, "    /// Loads it.\n    func load(_ u: String) throws {\n        if u.isEmpty {\n            n = 1\n        }\n        n += 1\n    }\n\n");
+        for (k = 0; k < 130; k++) buf_printf(&src, "    // filler %d\n", k);
+        buf_puts(&src, "    func play() {\n        n += 2\n    }\n}\n");
+        CHECK(tc_write_file("P.swift", src.p, src.len) == 0);
+        buf_free(&src);
+        tool_set_context(32768);
+        CHECK(tool_outline_lines() == 120);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\"}", &out) == 0);
+        CHECK(strstr(out.p, "too long to return whole") != NULL);
+        CHECK(strstr(out.p, "Definitions (name:line): Player:4, load:8, play:145") != NULL);
+        CHECK(strstr(out.p, "     4\tfinal class Player {") != NULL);
+        CHECK(strstr(out.p, "filler 100") == NULL);
+        CHECK(strstr(out.p, "You have NOT seen lines 41-148") != NULL);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"symbol\":\"load\"}", &out) == 0);
+        CHECK(strstr(out.p, "definition load: lines 7-13 of 148") != NULL);
+        CHECK(strstr(out.p, "     7\t    /// Loads it.") != NULL);
+        CHECK(strstr(out.p, "    13\t    }") != NULL);
+        CHECK(strstr(out.p, "    14\t") == NULL);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"symbol\":\"play\"}", &out) == 0);
+        CHECK(strstr(out.p, "lines 133-147 of 148") != NULL);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"symbol\":\"stop\"}", &out) != 0);
+        CHECK(strstr(out.p, "no definition named 'stop'") != NULL);
+        CHECK(strstr(out.p, "load:8") != NULL);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"offset\":100,\"limit\":3}", &out) == 0);
+        CHECK(strstr(out.p, "   100\t") != NULL && strstr(out.p, "too long") == NULL);
+        tool_set_outline(0); /* a code review reads whole files */
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\"}", &out) == 0);
+        CHECK(strstr(out.p, "filler 100") != NULL);
+        tool_set_outline(1);
+        tool_set_context(0);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\"}", &out) == 0);
+        CHECK(strstr(out.p, "filler 100") != NULL); /* a large context: the whole file */
+        remove("P.swift");
+    }
     /* result sizes follow the context; a note in place of content is not content */
     tool_set_context(32768);
     CHECK(tool_read_lines() == 256);
