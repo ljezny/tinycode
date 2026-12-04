@@ -445,8 +445,8 @@ static int form_brief(pq_t *q, json_value *in)
         } else {
             buf_puts(&schema,
                 "{\"type\":\"object\",\"properties\":{"
-                "\"title\":{\"type\":\"string\",\"description\":\"Short name of the plan, a "
-                "few words\"},"
+                "\"title\":{\"type\":\"string\",\"description\":\"Short name of the thing to "
+                "be made, a few words (not the word Requirements)\"},"
                 "\"requirements\":{\"type\":\"array\",\"description\":\"What the result must "
                 "do or answer, one observable thing each\",\"items\":{\"type\":\"object\","
                 "\"properties\":{\"text\":{\"type\":\"string\",\"description\":\"The "
@@ -1049,12 +1049,21 @@ out:
 
 static const char *DOC_SYSTEM =
     "You are working inside tinycode, a coding agent that carries out a plan step by step. "
-    "The current step produces a working document. tinycode asks you for one section of "
-    "it at a time and puts the document together itself. You may first look at what the "
-    "section needs with the read-only tools (a few lookups), then answer by calling the "
-    "tool `answer` with the text of that one section. Write facts you have seen: names of "
-    "files, functions, commands, values. No heading, no introduction, no repetition of "
-    "other sections. Never answer in plain text and do not write any file yourself.";
+    "The current step produces a working document. tinycode leads it: first one round of "
+    "looking things up, then one section of the document at a time, and it puts the "
+    "document together itself. Answer every question by calling the tool `answer`. Keep "
+    "to what the task says - its language, its limits, what it allows and forbids - and "
+    "to facts you have seen: names of files, functions, commands, values. Never answer in "
+    "plain text and do not write any file yourself.";
+
+static int check_findings(pq_t *q, json_value *ans, buf_t *err)
+{
+    (void)q;
+    if (strlen(sget(ans, "findings")) < 10)
+        buf_puts(err, "- 'findings' is empty: list what you found, or say in one sentence "
+                      "that there was nothing to find.\n");
+    return err->len ? -1 : 0;
+}
 
 static int check_section(pq_t *q, json_value *ans, buf_t *err)
 {
@@ -1073,16 +1082,15 @@ int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph)
     char path[1100], sec[100], note[400] = "";
     buf_t head, doc;
     const char *p;
-    int k, nsec = 0, lookups, done = 0;
+    int k, lookups, done = 0, empty;
+    buf_t findings;
 
     tplan_doc_path(tp, ph, path, sizeof path);
     if (!path[0] || !ph->sections[0]) return -1;
-    for (p = ph->sections; *p; p++)
-        if (*p == ';') nsec++;
-    nsec++;
-    lookups = a->cfg->step_budget > 0 ? a->cfg->step_budget / nsec : 6;
-    if (lookups < 3) lookups = 3;
-    if (lookups > 8) lookups = 8;
+    lookups = a->cfg->step_budget > 0 ? a->cfg->step_budget / 3 : 8;
+    if (lookups < 4) lookups = 4;
+    if (lookups > 10) lookups = 10;
+    buf_init(&findings);
 
     memset(&q, 0, sizeof q);
     q.a = a;
@@ -1128,6 +1136,38 @@ int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph)
     buf_printf(&head, "<current_step>\n%s - %s\n%s\n%s\n</current_step>\n", ph->title, ph->desc,
                s->title, s->detail ? s->detail : "");
     q.head = buf_str(&head);
+    /* one round of looking things up for the whole document; the sections are then
+       written from what it found, without tools. In a project without source files
+       there is nothing to read: only the web is offered, if the phase may use it. */
+    empty = !strncmp(q.project, "(no source files", 16);
+    if (empty) q.groups = "web";
+    if (!empty || q.web) {
+        buf_t quest;
+        json_value *ans;
+        buf_init(&quest);
+        buf_printf(&quest, "Before the document \"%s\" is written (sections: %s), look up "
+                           "what it needs: at most %d lookups, each for one concrete thing "
+                           "you do not know yet%s. Do not look up what is already shown "
+                           "above. Then answer with your findings: short facts with where "
+                           "they come from (file and name, command, URL). The sections are "
+                           "written from these findings alone, without further lookups.",
+                   ph->title, ph->sections, lookups,
+                   empty ? " - the project has no source files yet, so there is nothing to "
+                           "read in it" : "");
+        ans = pq_ask(&q, "findings", NULL, buf_str(&quest),
+                     "{\"type\":\"object\",\"properties\":{\"findings\":{\"type\":\"string\","
+                     "\"description\":\"What you found, as a short list of facts with their "
+                     "sources\"}},\"required\":[\"findings\"]}",
+                     lookups, check_findings);
+        buf_free(&quest);
+        if (!ans && q.rc == LLM_EINTR) goto out;
+        if (ans) {
+            buf_printf(&findings, "%.6000s", sget(ans, "findings"));
+            json_free(ans);
+            buf_printf(&head, "<findings>\n%s\n</findings>\n", buf_str(&findings));
+            q.head = buf_str(&head);
+        }
+    }
 
     buf_printf(&doc, "# %s: %s\n", ph->title, tp->title ? tp->title : "");
     for (p = ph->sections; *p;) {
@@ -1144,14 +1184,14 @@ int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph)
         if (!sec[0]) continue;
         buf_init(&quest);
         buf_printf(&quest, "Write the section \"%s\" of the document \"%s\" (it has the "
-                           "sections: %s). Only this section. Look up what it needs first - "
-                           "at most %d lookups, each for a concrete thing - then answer.",
-                   sec, ph->title, ph->sections, lookups);
+                           "sections: %s). Only this section, from what is shown above - "
+                           "the text in Markdown, without its heading, without repeating "
+                           "the other sections.", sec, ph->title, ph->sections);
         ans = pq_ask(&q, sec, NULL, buf_str(&quest),
                      "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\","
                      "\"description\":\"The text of this one section, in Markdown, without "
                      "its heading\"}},\"required\":[\"text\"]}",
-                     lookups, check_section);
+                     0, check_section);
         buf_free(&quest);
         if (!ans) goto out;
         buf_printf(&doc, "\n## %s\n\n%s\n", sec, sget(ans, "text"));
@@ -1185,6 +1225,7 @@ out:
     buf_free(&q.decided);
     buf_free(&head);
     buf_free(&doc);
+    buf_free(&findings);
     return k;
 }
 

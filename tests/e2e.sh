@@ -1055,26 +1055,28 @@ resp_tool "$S/resp_4" p4 answer '{"environment":[{"title":"Check cc","done_when"
 resp_text "$S/resp_5" "cc 15"
 yes 6
 resp_tool "$S/resp_7" p2 answer '{"build":"true","test":"test -f calc.c"}'
-resp_tool "$S/resp_8" a1 answer '{"text":"Empty directory, nothing to reuse."}'
-resp_tool "$S/resp_9" a2 answer '{"text":"None yet, the folder is empty."}'
-resp_tool "$S/resp_10" a3 answer '{"text":"Only cc is available here."}'
-resp_tool "$S/resp_11" d1 answer '{"text":"One program, nothing else."}'
-resp_tool "$S/resp_12" d2 answer '{"text":"calc.c and a Makefile"}'
-resp_tool "$S/resp_13" d3 answer '{"text":"main(argc, argv) only"}'
-resp_tool "$S/resp_14" d4 answer '{"text":"R1: calc.c main function"}'
-resp_tool "$S/resp_15" d5 answer '{"text":"Start: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout."}'
-resp_tool "$S/resp_16" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
-resp_text "$S/resp_17" "written"
-yes 18
-resp_text "$S/resp_19" "tests ok"
-resp_tool "$S/resp_20" s1 write_file '{"path":"selftest.sh","content":"if test -f calc.c; then echo \"R1 PASS\"; else echo \"R1 FAIL: calc.c is missing\"; fi\n"}'
-resp_tool "$S/resp_21" s2 step_done '{"report":"tests ok, selftest.sh starts the program","check":"sh selftest.sh"}'
-resp_text "$S/resp_22" "reviewed"
-yes 23
-resp_tool "$S/resp_24" r1 read_file '{"path":"calc.c"}'
-resp_tool "$S/resp_25" r2 read_file '{"path":"selftest.sh"}'
-resp_text "$S/resp_26" "no issues"
-yes 27
+resp_tool "$S/resp_8" f8 answer '{"findings":"nothing to look up, the folder is empty"}'
+resp_tool "$S/resp_9" a1 answer '{"text":"Empty directory, nothing to reuse."}'
+resp_tool "$S/resp_10" a2 answer '{"text":"None yet, the folder is empty."}'
+resp_tool "$S/resp_11" a3 answer '{"text":"Only cc is available here."}'
+resp_tool "$S/resp_12" f12 answer '{"findings":"nothing to look up, the folder is empty"}'
+resp_tool "$S/resp_13" d1 answer '{"text":"One program, nothing else."}'
+resp_tool "$S/resp_14" d2 answer '{"text":"calc.c and a Makefile"}'
+resp_tool "$S/resp_15" d3 answer '{"text":"main(argc, argv) only"}'
+resp_tool "$S/resp_16" d4 answer '{"text":"R1: calc.c main function"}'
+resp_tool "$S/resp_17" d5 answer '{"text":"Start: sh selftest.sh. Scenario: run the program with 2 + 3. Report: one line on stdout."}'
+resp_tool "$S/resp_18" w1 write_file '{"path":"calc.c","content":"int main(){return 0;}\n"}'
+resp_text "$S/resp_19" "written"
+yes 20
+resp_text "$S/resp_21" "tests ok"
+resp_tool "$S/resp_22" s1 write_file '{"path":"selftest.sh","content":"if test -f calc.c; then echo \"R1 PASS\"; else echo \"R1 FAIL: calc.c is missing\"; fi\n"}'
+resp_tool "$S/resp_23" s2 step_done '{"report":"tests ok, selftest.sh starts the program","check":"sh selftest.sh"}'
+resp_text "$S/resp_24" "reviewed"
+yes 25
+resp_tool "$S/resp_26" r1 read_file '{"path":"calc.c"}'
+resp_tool "$S/resp_27" r2 read_file '{"path":"selftest.sh"}'
+resp_text "$S/resp_28" "no issues"
+yes 29
 start_mock "mode = auto"
 run_tc_stdin '/plan feature kalkulacka\nno decimals\ny\n/exit\n'
 stop_mock
@@ -1085,33 +1087,37 @@ check "sdlc: commands agreed after the environment check" has "$T/log/req_7.json
 check "sdlc: commands not asked while planning" hasnt "$T/log/req_3.json" 'With which commands'
 check "sdlc: implementing is checked by the build" has "$T/work/plans/calc.md" 'Implement: Addition'
 check "sdlc: commands kept in the plan" has "$T/work/plans/calc.json" '"commands":{"build":"true","test":"test -f calc.c"}'
-check "sdlc: run tool offered afterwards" has "$T/log/req_16.json" '"name":"run","description"'
-check "sdlc: implementing has no bash" hasnt "$T/log/req_16.json" '"name":"bash","description"'
-check "sdlc: commands shown to the step" has "$T/log/req_16.json" 'start them with the tool run'
+check "sdlc: run tool offered afterwards" has "$T/log/req_18.json" '"name":"run","description"'
+check "sdlc: implementing has no bash" hasnt "$T/log/req_18.json" '"name":"bash","description"'
+check "sdlc: commands shown to the step" has "$T/log/req_18.json" 'start them with the tool run'
 check "sdlc: the user is asked once" hasnt "$T/log/req_2.json" '"questions":{'
 check "sdlc: requirements shown" has "$T/out" 'R1'
 check "sdlc: step 1 given" has "$T/log/req_5.json" 'Do step 1 now: Check cc'
-check "sdlc: document asked by sections" has "$T/log/req_8.json" 'Write the section \\"Current state\\"'
-check "sdlc: earlier sections carried on" has "$T/log/req_9.json" 'Empty directory, nothing to reuse'
-check "sdlc: each section in a fresh context" hasnt "$T/log/req_9.json" '"tool_use"'
-check "sdlc: design sees the analysis" has "$T/log/req_11.json" 'calc.analysis.md'
+check "sdlc: one lookup round per document" has "$T/log/req_8.json" 'look up what it needs'
+check "sdlc: empty project offers no file tools" hasnt "$T/log/req_8.json" '"name":"read_file"'
+check "sdlc: sections written without tools" hasnt "$T/log/req_9.json" '"name":"web_search"'
+check "sdlc: findings carried to the sections" has "$T/log/req_9.json" 'nothing to look up, the folder is empty'
+check "sdlc: document asked by sections" has "$T/log/req_9.json" 'Write the section \\"Current state\\"'
+check "sdlc: earlier sections carried on" has "$T/log/req_10.json" 'Empty directory, nothing to reuse'
+check "sdlc: each section in a fresh context" hasnt "$T/log/req_10.json" '"tool_use"'
+check "sdlc: design sees the analysis" has "$T/log/req_13.json" 'calc.analysis.md'
 check "sdlc: design document put together" has "$T/work/plans/calc.design.md" '## Requirements coverage'
 check "sdlc: analysis document put together" has "$T/work/plans/calc.analysis.md" '## Constraints and risks'
-check "sdlc: no checkpoint" hasnt "$T/log/req_13.json" 'CHECKPOINT'
+check "sdlc: no checkpoint" hasnt "$T/log/req_15.json" 'CHECKPOINT'
 check "sdlc: no self-test step before the product" hasnt "$T/work/plans/calc.md" 'Write the self-test'
-check "sdlc: implementing comes right after the design" has "$T/log/req_16.json" 'CURRENT STEP 4: Implement: Addition'
-check "sdlc: self-test explained in the test step" has "$T/log/req_19.json" 'Self-test: the product exists now'
-check "sdlc: self-test demanded in the test step" has "$T/log/req_20.json" 'the product has no self-test yet'
+check "sdlc: implementing comes right after the design" has "$T/log/req_18.json" 'CURRENT STEP 4: Implement: Addition'
+check "sdlc: self-test explained in the test step" has "$T/log/req_21.json" 'Self-test: the product exists now'
+check "sdlc: self-test demanded in the test step" has "$T/log/req_22.json" 'the product has no self-test yet'
 check "sdlc: self-test run when reported" has "$T/out" 'check(sh selftest.sh)'
 check "sdlc: self-test command kept" has "$T/work/plans/calc.json" '"selftest":"sh selftest.sh"'
-check "sdlc: self-test shown to later steps" has "$T/log/req_22.json" 'Self-test of the product: `sh selftest.sh`'
-check "sdlc: docs listed in journal" has "$T/log/req_16.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
+check "sdlc: self-test shown to later steps" has "$T/log/req_24.json" 'Self-test of the product: `sh selftest.sh`'
+check "sdlc: docs listed in journal" has "$T/log/req_18.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
 check "sdlc: build run by tinycode, no model call" has "$T/work/plans/calc.json" '"note":"tinycode ran `true`: exit 0"'
-check "sdlc: test command announced" has "$T/log/req_19.json" 'tinycode itself runs `test -f calc.c`'
+check "sdlc: test command announced" has "$T/log/req_21.json" 'tinycode itself runs `test -f calc.c`'
 check "sdlc: test command run" has "$T/work/plans/calc.json" 'ran `test -f calc.c` -> exit 0'
-check "sdlc: self-test announced in the test step" has "$T/log/req_19.json" 'it must print PASS for R1'
-check "sdlc: review refers to design" has "$T/log/req_22.json" 'Check the code against the design in plans/calc.design.md'
-check "sdlc: review needs reading" has "$T/log/req_24.json" 'read_file these files'
+check "sdlc: self-test announced in the test step" has "$T/log/req_21.json" 'it must print PASS for R1'
+check "sdlc: review refers to design" has "$T/log/req_24.json" 'Check the code against the design in plans/calc.design.md'
+check "sdlc: review needs reading" has "$T/log/req_26.json" 'read_file these files'
 check "sdlc: requirement verified by the self-test" has "$T/out" 'requirement R1 verified by the self-test'
 check "sdlc: requirement verified" has "$T/work/plans/calc.json" '"status":"verified","evidence":"self-test `sh selftest.sh` reports R1 PASS"'
 check "sdlc: md iteration header" has "$T/work/plans/calc.md" '### Iteration 1: Addition (R1)'
@@ -1120,8 +1126,8 @@ check "sdlc: md links docs" has "$T/work/plans/calc.md" '\[calc.design.md\](calc
 check "sdlc: md shows the check" has "$T/work/plans/calc.md" 'Check (run by tinycode): `true`'
 check "sdlc: complete" has "$T/out" 'plan complete'
 check "sdlc: md shows the self-test" has "$T/work/plans/calc.md" 'Self-test (run by tinycode): `sh selftest.sh`'
-check "sdlc: review reads the self-test too" has "$T/log/req_24.json" 'selftest.sh'
-check "sdlc: no model call for the verification" [ ! -f "$T/log/req_28.json" ]
+check "sdlc: review reads the self-test too" has "$T/log/req_26.json" 'selftest.sh'
+check "sdlc: no model call for the verification" [ ! -f "$T/log/req_30.json" ]
 
 # 30c. self-test in the test stage of the iterations: written with the product; a PASS for
 # a requirement of an iteration that has not run yet is refused
@@ -1379,26 +1385,27 @@ yes 8
 resp_tool "$S/resp_9" b1 bash '{"command":"test -f fixed.txt"}'
 resp_text "$S/resp_10" "reproduced: exit 1"
 yes 11
-resp_tool "$S/resp_12" c1 answer '{"text":"nobody creates the file fixed.txt"}'
-resp_tool "$S/resp_13" c2 answer '{"text":"only here, nowhere else in the project"}'
-resp_tool "$S/resp_14" c3 answer '{"text":"create the file fixed.txt"}'
-resp_tool "$S/resp_15" w1 write_file '{"path":"fixed.txt","content":"ok"}'
-resp_text "$S/resp_16" "created"
-yes 17
-resp_tool "$S/resp_18" b2 bash '{"command":"true"}'
-resp_text "$S/resp_19" "tests pass"
-yes 20
-resp_tool "$S/resp_21" b3 bash '{"command":"test -f fixed.txt"}'
-resp_text "$S/resp_22" "repro passes"
-yes 23
-resp_tool "$S/resp_24" b4 bash '{"command":"true"}'
-resp_text "$S/resp_25" "regression test runs"
-yes 26
-resp_text "$S/resp_27" "reviewed"
-yes 28
-resp_tool "$S/resp_29" r1 read_file '{"path":"fixed.txt"}'
-resp_text "$S/resp_30" "fix is right"
-yes 31
+resp_tool "$S/resp_12" f12 answer '{"findings":"nothing to look up, the folder is empty"}'
+resp_tool "$S/resp_13" c1 answer '{"text":"nobody creates the file fixed.txt"}'
+resp_tool "$S/resp_14" c2 answer '{"text":"only here, nowhere else in the project"}'
+resp_tool "$S/resp_15" c3 answer '{"text":"create the file fixed.txt"}'
+resp_tool "$S/resp_16" w1 write_file '{"path":"fixed.txt","content":"ok"}'
+resp_text "$S/resp_17" "created"
+yes 18
+resp_tool "$S/resp_19" b2 bash '{"command":"true"}'
+resp_text "$S/resp_20" "tests pass"
+yes 21
+resp_tool "$S/resp_22" b3 bash '{"command":"test -f fixed.txt"}'
+resp_text "$S/resp_23" "repro passes"
+yes 24
+resp_tool "$S/resp_25" b4 bash '{"command":"true"}'
+resp_text "$S/resp_26" "regression test runs"
+yes 27
+resp_text "$S/resp_28" "reviewed"
+yes 29
+resp_tool "$S/resp_30" r1 read_file '{"path":"fixed.txt"}'
+resp_text "$S/resp_31" "fix is right"
+yes 32
 start_mock "mode = auto"
 run_tc_stdin '/plan bug fixed.txt chybi\ny\n/exit\n'
 stop_mock
@@ -1411,12 +1418,12 @@ check "bugfix: type not asked when given" hasnt "$T/log/req_1.json" 'What kind o
 check "bugfix: repro must fail hint" has "$T/log/req_6.json" 'reproduction that FAILS'
 check "bugfix: repro demanded before closing" has "$T/log/req_9.json" 'Step 2 is not finished: Phase Reproduce needs a reproduction that FAILS'
 check "bugfix: repro saved" has "$T/work/plans/missing.json" '"repro":"test -f fixed.txt"'
-check "bugfix: repro must pass again" has "$T/log/req_21.json" 'exactly `test -f fixed.txt`'
-check "bugfix: review must read fix" has "$T/log/req_29.json" 'read_file these changed files first: fixed.txt'
-check "bugfix: root cause asked by sections" has "$T/log/req_13.json" 'Write the section \\"All occurrences\\"'
+check "bugfix: repro must pass again" has "$T/log/req_22.json" 'exactly `test -f fixed.txt`'
+check "bugfix: review must read fix" has "$T/log/req_30.json" 'read_file these changed files first: fixed.txt'
+check "bugfix: root cause asked by sections" has "$T/log/req_14.json" 'Write the section \\"All occurrences\\"'
 check "bugfix: root cause document written" has "$T/work/plans/missing.rootcause.md" '## Fix strategy'
 check "bugfix: complete" has "$T/out" 'plan complete'
-check "bugfix: no extra requests" [ ! -f "$T/log/req_32.json" ]
+check "bugfix: no extra requests" [ ! -f "$T/log/req_33.json" ]
 check "bugfix: type in json" has "$T/work/plans/missing.json" '"type":"bugfix"'
 
 # 40b. /plan task: check -> do -> confirm; the confirm step's command is run by tinycode

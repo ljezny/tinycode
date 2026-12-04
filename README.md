@@ -334,9 +334,10 @@ Požadavky (R1, R2… s akceptačními kritérii; otázky → uživatel)
   pro build a testy → iterace → kroky fází ze šablony. Špatnou odpověď tinycode vrátí
   s důvodem; seznam poslaný jako text přečte. Plán pak složí sám.
 - *Dokumenty fází po oddílech:* krok, který končí fázi s dokumentem (analýza, návrh,
-  root cause, report) a nic nespouští, neběží jako volná práce. tinycode se ptá na jeden
-  oddíl šablony po druhém; model smí před odpovědí pár věcí dohledat čtecími nástroji
-  (nejvýš 3 až 8 nahlédnutí na oddíl podle `step_budget`) a vrátí jen text oddílu. Dokument
+  root cause, report) a nic nespouští, neběží jako volná práce. tinycode nejdřív dá modelu jedno
+  kolo dohledávání pro celý dokument (4 až 10 nahlédnutí podle `step_budget`; v projektu
+  bez zdrojáků jen web) a nechá si vrátit zjištění. Pak se ptá na jeden oddíl šablony po
+  druhém; ty se píšou jen ze zjištění, bez nástrojů. Dokument
   složí a zapíše tinycode a krok uzavře. Když model oddíl nedodá, krok proběhne postaru.
 - *Požadavky:* každý má text a `acceptance` (jak to ověřit bez člověka). Nejasnosti model
   dá do `questions` a tinycode se tě na ně zeptá dřív, než plán vznikne; tvoje odpovědi
