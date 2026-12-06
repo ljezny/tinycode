@@ -152,6 +152,8 @@ resp_tool "$S/resp_3" t3 write_file "{\"path\":\"new.txt\",\"content\":\"$BODY\"
 resp_tool "$S/resp_4" t4 bash '{"command":"head -40 big.txt"}'
 resp_tool "$S/resp_5" t5 bash '{"command":"head -40 big.txt"}'
 resp_text "$S/resp_6" "Tidy done."
+# the history is tidied in one batch, once the context is filling up (here: after resp_5)
+sed 's/"input_tokens":100/"input_tokens":21000/' "$S/resp_5" > "$S/resp_5.new" && mv "$S/resp_5.new" "$S/resp_5"
 start_mock "mock.context_limit = 32768"
 run_tc --mode auto -p "go"
 stop_mock
@@ -160,14 +162,54 @@ check "tidy: read sent first" has "$T/log/req_2.json" 'line200 marker'
 check "tidy: read follows the context size" has "$T/log/req_2.json" 'use offset=257 to continue'
 check "tidy: read stops at the limit" hasnt "$T/log/req_2.json" 'line300 marker'
 check "tidy: edit shows the place" has "$T/log/req_3.json" '3\\tLINE003 marker'
-check "tidy: stale read dropped" hasnt "$T/log/req_3.json" 'line200 marker'
-check "tidy: stale read note" has "$T/log/req_3.json" 'the file was changed after this read'
+check "tidy: nothing dropped while the context is small" has "$T/log/req_5.json" 'line200 marker'
+check "tidy: stale read dropped" hasnt "$T/log/req_6.json" 'line200 marker'
+check "tidy: stale read note" has "$T/log/req_6.json" 'the file was changed after this read'
 check "tidy: file written whole" has "$T/work/new.txt" 'filler-line-30'
-check "tidy: written content dropped" hasnt "$T/log/req_4.json" 'filler-line-30'
-check "tidy: written content note" has "$T/log/req_4.json" 'bytes were written to the file'
+check "tidy: written content dropped" hasnt "$T/log/req_6.json" 'filler-line-30'
+check "tidy: written content note" has "$T/log/req_6.json" 'bytes were written to the file'
 check "tidy: command output kept" has "$T/log/req_5.json" 'line040 marker'
 check "tidy: older output dropped" has "$T/log/req_6.json" 'the same command was run again later'
 check "tidy: newest output kept once" [ "$(grep -o 'line040 marker' "$T/log/req_6.json" | wc -l | tr -d ' ')" = 1 ]
+
+# 4b2. a full context: tidying alone is enough, no compaction
+setup tidyfit
+i=1; while [ $i -le 400 ]; do printf 'line%03d marker text of the big file\n' $i; i=$((i + 1)); done > "$T/work/big.txt"
+resp_tool "$S/resp_1" t1 read_file '{"path":"big.txt"}'
+resp_tool "$S/resp_2" t2 read_file '{"path":"big.txt","offset":257,"limit":144}'
+resp_tool "$S/resp_3" t3 edit_file '{"path":"big.txt","old_string":"line003 marker","new_string":"LINE003 marker"}'
+resp_tool "$S/resp_4" t4 bash '{"command":"echo hi"}'
+resp_text "$S/resp_5" "Fit done."
+sed 's/"input_tokens":100/"input_tokens":26500/' "$S/resp_4" > "$S/resp_4.new" && mv "$S/resp_4.new" "$S/resp_4"
+start_mock "mock.context_limit = 32768"
+run_tc --mode auto -p "go"
+stop_mock
+check "tidyfit: exit 0" [ "$RC" = 0 ]
+check "tidyfit: stale reads dropped at the threshold" hasnt "$T/log/req_5.json" 'line200 marker'
+check "tidyfit: no compaction" hasnt "$T/log/req_5.json" 'Summarize this conversation'
+check "tidyfit: said so" has "$T/err" 'no compaction needed'
+check "tidyfit: answer" has "$T/out" 'Fit done.'
+
+# 4b3. after a compaction the places worked on last come back with the summary
+setup places
+i=1; while [ $i -le 300 ]; do printf 'line%03d of the source\n' $i; i=$((i + 1)); done > "$T/work/src.txt"
+resp_tool "$S/resp_1" t1 read_file '{"path":"src.txt","offset":20,"limit":10}'
+resp_tool "$S/resp_2" t2 edit_file '{"path":"src.txt","old_string":"line150 of","new_string":"LINE150 of"}'
+resp_tool "$S/resp_3" t3 bash '{"command":"echo hi"}'
+resp_text "$S/resp_4" "SUMMARY-PLACES"
+resp_text "$S/resp_5" "Places done."
+sed 's/"input_tokens":100/"input_tokens":28000/' "$S/resp_3" > "$S/resp_3.new" && mv "$S/resp_3.new" "$S/resp_3"
+start_mock "mock.context_limit = 32768"
+run_tc --mode auto -p "go"
+stop_mock
+check "places: exit 0" [ "$RC" = 0 ]
+check "places: compacted" has "$T/log/req_4.json" 'Summarize this conversation'
+check "places: summary carried on" has "$T/log/req_5.json" 'SUMMARY-PLACES'
+check "places: working places attached" has "$T/log/req_5.json" 'The places you worked on last'
+check "places: the edited place, as it is now" has "$T/log/req_5.json" 'src.txt, lines 127-173'
+check "places: with the new text" has "$T/log/req_5.json" '150\\tLINE150 of the source'
+check "places: the earlier read too" has "$T/log/req_5.json" 'src.txt, lines 20-29'
+check "places: answer" has "$T/out" 'Places done.'
 
 # 4c. a long source file is read as an outline, one definition by name
 setup outline

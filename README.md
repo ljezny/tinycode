@@ -248,6 +248,19 @@ kontextu zjistí ze serveru (`/api/ps`, jinak `num_ctx` z `/api/show`), pokud ji
 nenastavíš ručně (`ollama.context_limit`). Při dosažení `compact_at` (výchozí 80 %) se
 konverzace sama shrne, a to i uprostřed dlouhé práce s nástroji (pak model pokračuje).
 
+**Úklid historie místo kompakce:** z konverzace se zahazuje, co už neplatí nebo je na disku:
+přečtení souboru, který se potom změnil nebo byl přečten znovu (i jako součást většího
+rozsahu), obsah zapsaných souborů, texty dokončených úprav a starší výstup příkazu, který
+běžel znovu. Dělá se to po dávkách, až když je kontext z větší části plný (od 3/4 prahu
+`compact_at` a pak vždy po dalších 10 % kontextu), protože každý zásah do starších zpráv
+stojí server jeden prefill od toho místa. Na prahu kompakce se uklidí znovu, a když to
+stačí, konverzace se neshrnuje vůbec.
+
+**Po kompakci se vrátí rozpracovaná místa:** shrnutí neobsahuje text souborů, takže
+tinycode k němu přiloží místa, na kterých model naposledy pracoval (poslední úpravy
+a čtení, nejvýš 5 míst a asi 10 % kontextu), tak jak jsou teď na disku. Model je nemusí
+číst znovu.
+
 **Výsledky nástrojů podle kontextu:** velikost toho, co nástroje vracejí, se řídí
 `context_limit`. Jeden výsledek zabere nejvýš asi 10 % kontextu, `read_file` bez `limit` vrátí
 při 32k kontextu 256 řádků (při 200k 1562, nejvýš 2000) a na konci řekne, kolik řádků zbývá,

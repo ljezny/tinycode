@@ -48,6 +48,7 @@ typedef struct {
     usage_t total;            /* session totals */
     double cost;              /* estimated USD */
     long long last_context;   /* tokens in the last request */
+    long long tidied_ctx;     /* estimated context right after the last tidying of the history */
     int turns;                /* API requests made */
     /* speed and prompt-cache statistics */
     long long st_reqs, st_prefill_ms, st_gen_ms, st_out, st_max_prefill_ms;

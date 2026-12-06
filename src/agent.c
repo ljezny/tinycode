@@ -50,6 +50,7 @@ void agent_clear(agent_t *a)
     json_free(a->messages);
     a->messages = json_array();
     a->last_context = 0;
+    a->tidied_ctx = 0;
 }
 
 void agent_update_tools(agent_t *a)
@@ -1021,22 +1022,35 @@ typedef struct {
     char *path;            /* resolved path of read_file / write_file / edit_file */
 } hcall_t;
 
-static void tidy_result(json_value *res, const char *note)
+static size_t tidy_result(json_value *res, const char *note)
 {
     json_value *c = json_get(res, "content");
+    size_t was;
     if (!c || c->type != JSON_STRING || c->u.str.len < 300 ||
-        !strncmp(c->u.str.s, TIDY_MARK, sizeof TIDY_MARK - 1)) return;
+        !strncmp(c->u.str.s, TIDY_MARK, sizeof TIDY_MARK - 1)) return 0;
+    was = c->u.str.len;
     json_set(res, "content", json_string(note));
+    return was;
+}
+
+/* the lines a read asked for; 0 when it is not a plain range (whole file, a definition) */
+static int read_range(const json_value *in, double *from, double *to)
+{
+    if (json_get(in, "symbol") || (!json_get(in, "offset") && !json_get(in, "limit")))
+        return 0;
+    *from = json_get_num(in, "offset", 1);
+    *to = *from + json_get_num(in, "limit", (double)tool_read_lines());
+    return 1;
 }
 
 /* Drops from the history what is on disk or further down anyway: the content of files
    already written, reads of a file that changed or was read again since, and the output
    of a command that was run again. The model works from the newest state and the context
    fills more slowly. */
-static void history_tidy(agent_t *a)
+static hcall_t *history_calls(agent_t *a, size_t *count)
 {
     hcall_t *c = NULL;
-    size_t n = 0, cap = 0, i, j;
+    size_t n = 0, cap = 0, i;
     json_value *m, *b;
     for (m = a->messages->u.kids.head; m; m = m->next) {
         json_value *content = json_get(m, "content");
@@ -1069,6 +1083,22 @@ static void history_tidy(agent_t *a)
             }
         }
     }
+done:
+    *count = n;
+    return c;
+}
+
+static void history_calls_free(hcall_t *c, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) free(c[i].path);
+    free(c);
+}
+
+static size_t history_tidy(agent_t *a)
+{
+    size_t n = 0, i, j, saved = 0;
+    hcall_t *c = history_calls(a, &n);
     for (i = 0; i < n; i++) {
         json_value *in = json_get(c[i].use, "input");
         int err;
@@ -1082,24 +1112,52 @@ static void history_tidy(agent_t *a)
                 snprintf(note, sizeof note, TIDY_MARK "%lu bytes were written to the file; "
                          "this copy was dropped from the conversation - read the file to "
                          "see it]", (unsigned long)body->u.str.len);
+                saved += body->u.str.len;
                 json_set(in, "content", json_string(note));
+            }
+        } else if (!strcmp(c[i].name, "edit_file") && !err && c[i].path) {
+            /* the new text is in the file and the old one is gone: once the model has
+               moved on, the two copies in the call only fill the context */
+            int later = i + 6 < n;
+            for (j = i + 1; !later && j < n; j++)
+                later = c[j].res && c[j].path && !strcmp(c[j].path, c[i].path);
+            if (later) {
+                static const char *keys[] = {"old_string", "new_string"};
+                int k;
+                for (k = 0; k < 2; k++) {
+                    json_value *v = json_get(in, keys[k]);
+                    if (v && v->type == JSON_STRING && v->u.str.len > 400 &&
+                        strncmp(v->u.str.s, TIDY_MARK, sizeof TIDY_MARK - 1)) {
+                        saved += v->u.str.len;
+                        json_set(in, keys[k], json_string(TIDY_MARK "the text of this "
+                                 "finished edit was dropped from the conversation - the "
+                                 "file has the result]"));
+                    }
+                }
             }
         } else if (!strcmp(c[i].name, "read_file") && !err && c[i].path) {
             double off = json_get_num(in, "offset", 1), lim = json_get_num(in, "limit", 0);
+            double from = 0, to = 0, jfrom, jto;
+            int ranged = read_range(in, &from, &to);
             for (j = i + 1; j < n; j++) {
                 json_value *jin = json_get(c[j].use, "input");
                 if (!c[j].res || !c[j].path || json_get_bool(c[j].res, "is_error", 0) ||
                     strcmp(c[j].path, c[i].path)) continue;
                 if (strcmp(c[j].name, "read_file")) {
-                    tidy_result(c[i].res, TIDY_MARK "the file was changed after this read, so "
-                                "the old text was dropped - read the file again if you need "
-                                "it]");
+                    saved += tidy_result(c[i].res, TIDY_MARK "the file was changed after this "
+                                         "read, so the old text was dropped - read the file "
+                                         "again if you need it]");
+                    break;
+                }
+                if (ranged && read_range(jin, &jfrom, &jto) && jfrom <= from && jto >= to) {
+                    saved += tidy_result(c[i].res, TIDY_MARK "these lines are part of a "
+                                         "newer read of the file below]");
                     break;
                 }
                 if (json_get_num(jin, "offset", 1) == off && json_get_num(jin, "limit", 0) == lim &&
                     !strcmp(json_get_str(jin, "symbol", ""), json_get_str(in, "symbol", ""))) {
-                    tidy_result(c[i].res, TIDY_MARK "the same part of the file was read again "
-                                "later - see the newer read below]");
+                    saved += tidy_result(c[i].res, TIDY_MARK "the same part of the file was "
+                                         "read again later - see the newer read below]");
                     break;
                 }
             }
@@ -1108,15 +1166,81 @@ static void history_tidy(agent_t *a)
             for (j = i + 1; cmd && j < n; j++)
                 if (c[j].res && !strcmp(c[j].name, "bash") &&
                     !strcmp(json_get_str(json_get(c[j].use, "input"), "command", ""), cmd)) {
-                    tidy_result(c[i].res, TIDY_MARK "the same command was run again later - "
-                                "its newer output is below]");
+                    saved += tidy_result(c[i].res, TIDY_MARK "the same command was run again "
+                                         "later - its newer output is below]");
                     break;
                 }
         }
     }
-done:
-    for (i = 0; i < n; i++) free(c[i].path);
-    free(c);
+    history_calls_free(c, n);
+    return saved;
+}
+
+/* After a compaction the summary tells what happened but holds no text of the files.
+   Give back the places the model worked on last, as they are on disk now, so that it
+   does not start by reading them again. */
+static void working_places(agent_t *a, buf_t *out)
+{
+    profile_t *p = config_active(a->cfg);
+    size_t n = 0, i, cap, taken = 0;
+    hcall_t *c = history_calls(a, &n);
+    struct { const char *path; long from, to; } got[5];
+    cap = p->context_limit > 0 ? (size_t)p->context_limit * 3 / 10 : 12000;
+    if (cap < 4000) cap = 4000;
+    if (cap > 40000) cap = 40000;
+    for (i = n; i-- > 0 && taken < 5 && out->len < cap;) {
+        json_value *in = json_get(c[i].use, "input"), *q;
+        const char *sym = NULL;
+        long from = 0, to = 0;
+        size_t k;
+        buf_t text;
+        if (!c[i].res || !c[i].path || json_get_bool(c[i].res, "is_error", 0)) continue;
+        if (!strcmp(c[i].name, "edit_file")) {
+            const char *r = json_get_str(c[i].res, "content", ""), *l = strstr(r, " now; lines ");
+            if (!l || sscanf(l + 12, "%ld-%ld", &from, &to) != 2) continue;
+            from = from > 20 ? from - 20 : 1;
+            to += 20;
+        } else if (!strcmp(c[i].name, "read_file")) {
+            double f, t;
+            sym = json_get_str(in, "symbol", NULL);
+            if (!sym) {
+                if (!read_range(in, &f, &t)) continue;
+                from = (long)f;
+                to = (long)t - 1;
+            }
+        } else {
+            continue;
+        }
+        if (to - from > 150) to = from + 150;
+        for (k = 0; k < taken; k++) /* already given by a newer call */
+            if (!strcmp(got[k].path, c[i].path) && (sym || (from <= got[k].to && to >= got[k].from)))
+                break;
+        if (k < taken) continue;
+        q = json_object();
+        json_set(q, "path", json_string(c[i].path));
+        if (sym) {
+            json_set(q, "symbol", json_string(sym));
+        } else {
+            json_set(q, "offset", json_number((double)from));
+            json_set(q, "limit", json_number((double)(to - from + 1)));
+        }
+        buf_init(&text);
+        if (tool_read_file(q, &text) == 0 && text.len && out->len + text.len <= cap + 2000) {
+            if (!out->len)
+                buf_puts(out, "\n\n[tinycode] The places you worked on last, as the files are "
+                              "now. Work from them - do not read these lines again:\n");
+            buf_printf(out, "\n--- %s", json_get_str(in, "path", c[i].path));
+            if (!sym) buf_printf(out, ", lines %ld-%ld", from, to);
+            buf_printf(out, " ---\n%s\n", buf_str(&text));
+            got[taken].path = c[i].path;
+            got[taken].from = sym ? 0 : from;
+            got[taken].to = sym ? 0 : to;
+            taken++;
+        }
+        buf_free(&text);
+        json_free(q);
+    }
+    history_calls_free(c, n);
 }
 
 static void fmt_tokens(char *out, size_t n, long long t);
@@ -1222,7 +1346,16 @@ static int run_loop(agent_t *a)
         int progressed, fresh_calls = 0;
         agent_update_tools(a); /* plan phase may have changed the tool groups */
         set_output_limit(a);
-        history_tidy(a);
+        {   /* dropping something changes the prompt from that place on and the server
+               computes the rest again: do it in batches, not after every edit */
+            profile_t *ap = config_active(a->cfg);
+            long long lim = ap->context_limit;
+            if (lim <= 0 || (a->last_context * 100 >= lim * a->cfg->compact_at * 3 / 4 &&
+                             a->last_context >= a->tidied_ctx + lim / 10)) {
+                size_t saved = history_tidy(a);
+                a->tidied_ctx = a->last_context - (long long)(saved / 4);
+            }
+        }
         system = agent_system_prompt(a);
         status = agent_plan_status(a);
         memset(&req, 0, sizeof req);
@@ -1439,11 +1572,22 @@ static int run_loop(agent_t *a)
         if (a->in_step && a->cfg->step_budget > 0 && a->step_calls >= a->cfg->step_budget)
             return RL_BUDGET;
         if (over_threshold(a)) {
-            ui_info("[context %lld / %ld tokens reached %d%% - compacting before continuing]",
-                    a->last_context, p->context_limit, a->cfg->compact_at);
-            if (agent_compact(a, "The task is still in progress: describe exactly what remains "
-                                 "to be done so work can continue.") == 0)
-                append_user_text(a, "Continue the task from where you left off.");
+            size_t saved = history_tidy(a);
+            long long est = a->last_context - (long long)(saved / 4);
+            if (saved && est * 100 < (long long)p->context_limit * a->cfg->compact_at * 9 / 10) {
+                ui_info("[context %lld / %ld tokens reached %d%% - dropped reads and outputs "
+                        "that are out of date (~%lld tokens), no compaction needed]",
+                        a->last_context, p->context_limit, a->cfg->compact_at,
+                        (long long)(saved / 4));
+                a->last_context = est;
+                a->tidied_ctx = est;
+            } else {
+                ui_info("[context %lld / %ld tokens reached %d%% - compacting before "
+                        "continuing]", a->last_context, p->context_limit, a->cfg->compact_at);
+                if (agent_compact(a, "The task is still in progress: describe exactly what "
+                                     "remains to be done so work can continue.") == 0)
+                    append_user_text(a, "Continue the task from where you left off.");
+            }
         }
         if (a->goal_state == GOAL_DONE || a->goal_state == GOAL_BLOCKED) {
             /* let the model write its final words, then stop */
@@ -2856,16 +3000,21 @@ int agent_compact(agent_t *a, const char *instructions)
         buf_free(&summary);
         return -1;
     }
-    agent_clear(a);
     {
-        buf_t t;
+        buf_t t, places;
+        buf_init(&places);
+        working_places(a, &places);
+        agent_clear(a);
         buf_init(&t);
         buf_puts(&t, "This session continues an earlier conversation. Summary of it:\n\n");
         buf_append(&t, summary.p, summary.len);
+        if (places.len) buf_append(&t, places.p, places.len);
         append_user_text(a, t.p);
         buf_free(&t);
+        buf_free(&places);
     }
     a->last_context = 0;
+    a->tidied_ctx = 0;
     ui_info("[conversation compacted: %lu chars of summary]", (unsigned long)summary.len);
     buf_free(&summary);
     return 0;
