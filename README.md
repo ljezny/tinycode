@@ -172,6 +172,12 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   review proto nemají `bash`. Krok Implement má build jako svou kontrolu: neuzavře se,
   dokud build neprojde, a samostatný krok Build pak proběhne bez volání modelu. Když se
   žádné příkazy nedohodnou, kroky si `bash` nechají.
+- **Cache u každého požadavku:** po každé odpovědi modelu (i uprostřed kroku plánu)
+  tinycode vypíše řádek `[request 31k tok: same prefix 96%, ~1.3k new - prefill 4.1s,
+  38 tok/s]`: kolik požadavku je stejné jako minule (to může server vzít z cache), kolik
+  je nového a jak dlouho prefill opravdu trval. `nothing to reuse (…)` znamená, že se
+  změnil začátek promptu (systémový prompt, nástroje, nová konverzace kroku);
+  `CACHE LOST` znamená, že prompt zůstal stejný, ale server ho stejně počítal celý.
 - **Statistiky rychlosti:** stavový řádek po každé odpovědi ukazuje prefill (dobu do
   prvního tokenu), shodný začátek požadavku s předchozím a tok/s. `/context` navíc
   vypíše průměrný a nejdelší prefill, změřenou rychlost prefillu a od které zprávy se

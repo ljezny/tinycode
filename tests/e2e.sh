@@ -1469,6 +1469,8 @@ check "runtool: agreed command run" has "$T/log/req_2.json" 'BUILT-OK'
 check "runtool: unknown name refused" has "$T/log/req_3.json" "no agreed command named 'deploy'"
 check "runtool: typed command refused" has "$T/log/req_4.json" 'not available in the current plan phase'
 check "runtool: plan completes" has "$T/err" 'plan complete'
+check "runtool: cache line for the first request" has "$T/err" 'tok: first request - prefill'
+check "runtool: cache line per request" has "$T/err" 'tok: same prefix'
 
 # 41. download saves the file unchanged
 setup download

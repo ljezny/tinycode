@@ -1119,6 +1119,9 @@ done:
     free(c);
 }
 
+static void fmt_tokens(char *out, size_t n, long long t);
+static double gen_rate(long long out, long long ms);
+
 void agent_record_speed(agent_t *a, const llm_result *res)
 {
     long long in = res->usage.input + res->usage.cache_read + res->usage.cache_write;
@@ -1155,6 +1158,33 @@ void agent_record_speed(agent_t *a, const llm_result *res)
     a->last_prefix_pct = res->prefix_pct;
     a->last_full = res->full_prefill;
     tc_strlcpy(a->last_prefix, res->prefix, sizeof a->last_prefix);
+    {   /* one line per request: what the server could take from its cache and what the
+           prefill really cost */
+        char tok[32], fresh[32], gen[48] = "";
+        fmt_tokens(tok, sizeof tok, in);
+        fmt_tokens(fresh, sizeof fresh, (long long)est_new);
+        if (res->total_ms > res->ttft_ms && res->usage.output > 0)
+            snprintf(gen, sizeof gen, ", %.0f tok/s",
+                     gen_rate(res->usage.output, res->total_ms - res->ttft_ms));
+        if (res->usage.cache_read || res->usage.cache_write) {
+            char rd[32], wr[32];
+            fmt_tokens(rd, sizeof rd, res->usage.cache_read);
+            fmt_tokens(wr, sizeof wr, res->usage.cache_write);
+            ui_info("[request %s tok: cache read %s, written %s - first token after %.1fs%s]",
+                    tok, rd, wr, (double)res->ttft_ms / 1000.0, gen);
+        } else if (res->full_prefill) {
+            ui_info("[request %s tok: nothing to reuse (%s) - prefill %.1fs%s]", tok,
+                    res->prefix, (double)res->ttft_ms / 1000.0, gen);
+        } else if (res->prefix_pct < 0) {
+            ui_info("[request %s tok: first request - prefill %.1fs%s]", tok,
+                    (double)res->ttft_ms / 1000.0, gen);
+        } else {
+            ui_info("[request %s tok: same prefix %.0f%%, ~%s new - prefill %.1fs%s%s]", tok,
+                    res->prefix_pct, fresh, (double)res->ttft_ms / 1000.0, gen,
+                    a->last_lost ? " - CACHE LOST: the server took as long as for the "
+                                   "whole context" : "");
+        }
+    }
 }
 
 static double gen_rate(long long out, long long ms)
