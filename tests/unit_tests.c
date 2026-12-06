@@ -793,7 +793,18 @@ static void test_tools(void)
     }
     CHECK(run(tool_edit_file, "{\"path\":\"sub/dir/a.txt\",\"old_string\":\"nope\",\"new_string\":\"x\"}", &out) != 0);
     CHECK(strstr(out.p, "not found") != NULL);
-    CHECK(strstr(out.p, "No line of the file looks like") != NULL);
+    CHECK(strstr(out.p, "No line of old_string is in the file") != NULL);
+    {
+        /* a first line written from memory: a later line of old_string finds the place */
+        CHECK(tc_write_file("m.swift", "let a = 1\n\n// MARK: Bottom tab bar (R1)\n\nprivate var tabBar: some View {\n    HStack {}\n}\n", 89) == 0);
+        CHECK(run(tool_edit_file, "{\"path\":\"m.swift\",\"old_string\":\"// MARK: - Bottom tab bar (R1)\\n\\nprivate var tabBar: some View {\",\"new_string\":\"q\"}", &out) != 0);
+        CHECK(strstr(out.p, "closest place starts at line 3") != NULL);
+        CHECK(strstr(out.p, "old_string has \"// MARK: - Bottom tab bar (R1)\"") != NULL);
+        /* no line in common, but one that is nearly the same */
+        CHECK(run(tool_edit_file, "{\"path\":\"m.swift\",\"old_string\":\"// MARK: - Bottom tab bar (R1)\",\"new_string\":\"q\"}", &out) != 0);
+        CHECK(strstr(out.p, "closest place starts at line 3") != NULL);
+        CHECK(remove("m.swift") == 0);
+    }
     {   /* the result shows the place as it is now; a miss shows the closest place */
         const char *src = "func a() {\n    let x = 1\n    if x > 0 {\n        print(x)\n    }\n}\n";
         CHECK(tc_write_file("e.swift", src, strlen(src)) == 0);

@@ -553,29 +553,75 @@ static void explain_miss(const char *data, size_t len, const char *olds, size_t 
     if (o1 >= oend || !on) return;
     for (q = o1; q < oend; q++)
         if (*q == '\n' && q + 1 < oend) olines++;
-    for (s = data; s < dend; lineno++) {
-        const char *ts;
-        size_t tn, c = 0;
-        const char *le = line_trim(s, dend, &ts, &tn);
-        if (tn == on && !memcmp(ts, ot, on)) {
-            if (!exact) {
-                exact = 1;
-                best = s;
-                bestline = lineno;
+    (void)exact;
+    (void)bestn;
+    {   /* 1. a line of old_string that the file has exactly, the rarer the better: the
+           text around it is the place the model means, even when it wrote the first
+           line from memory */
+        const char *ol = o1;
+        long k, bestcount = 0;
+        for (k = 0; ol < oend && k < 40; k++) {
+            const char *lt, *le = line_trim(ol, oend, &lt, &on);
+            if (on >= (k ? 6 : 1)) {
+                long count = 0, first = 0;
+                lineno = 1;
+                for (s = data; s < dend; lineno++) {
+                    const char *ts;
+                    size_t tn;
+                    const char *fe = line_trim(s, dend, &ts, &tn);
+                    if (tn == on && !memcmp(ts, lt, on) && !count++) first = lineno;
+                    s = fe < dend ? fe + 1 : dend;
+                }
+                if (count && (!bestcount || count < bestcount)) {
+                    bestcount = count;
+                    bestline = first - k < 1 ? 1 : first - k;
+                    if (count == 1 || k == 0) break; /* the first line decides */
+                }
             }
-        } else if (!exact) {
-            while (c < tn && c < on && ts[c] == ot[c]) c++;
-            if (c > bestn && c >= 8 && c * 10 >= on * 6) {
-                bestn = c;
-                best = s;
-                bestline = lineno;
-            }
+            ol = le < oend ? le + 1 : oend;
         }
-        s = le < dend ? le + 1 : dend;
+        line_trim(o1, oend, &ot, &on);
+    }
+    if (!bestline) { /* 2. the line most like the first one (longest common subsequence) */
+        size_t bests = 0, m = on > 160 ? 160 : on;
+        lineno = 1;
+        for (s = data; s < dend; lineno++) {
+            const char *ts;
+            size_t tn, i, j, n, row[161];
+            const char *fe = line_trim(s, dend, &ts, &tn);
+            n = tn > 160 ? 160 : tn;
+            if (m >= 8 && n * 10 >= m * 6 && m * 10 >= n * 6) {
+                for (j = 0; j <= m; j++) row[j] = 0;
+                for (i = 0; i < n; i++) {
+                    size_t diag = 0;
+                    for (j = 0; j < m; j++) {
+                        size_t up = row[j + 1];
+                        row[j + 1] = ts[i] == ot[j] ? diag + 1
+                                   : (row[j] > up ? row[j] : up);
+                        diag = up;
+                    }
+                }
+                if (row[m] > bests && row[m] * 10 >= (m > n ? m : n) * 7) {
+                    bests = row[m];
+                    bestline = lineno;
+                }
+            }
+            s = fe < dend ? fe + 1 : dend;
+        }
+    }
+    if (bestline) {
+        lineno = 1;
+        for (s = data; s < dend && lineno < bestline; lineno++) {
+            const char *nl = memchr(s, '\n', (size_t)(dend - s));
+            s = nl ? nl + 1 : dend;
+        }
+        best = s;
     }
     if (!best) {
-        buf_printf(out, "\nNo line of the file looks like the first line of old_string "
-                        "(\"%.*s\"): the file has probably changed since you read it.",
+        buf_printf(out, "\nNo line of old_string is in the file (its first line: \"%.*s\"): "
+                        "it was written from memory. Read that place of the file first "
+                        "(read_file with offset and limit, or with the name of the "
+                        "definition) and copy the lines from the result.",
                    on > 120 ? 120 : (int)on, ot);
         return;
     }
