@@ -194,6 +194,7 @@ void tplan_render_term(const tplan_t *tp, buf_t *out, int detailed);
 /* Is the step the generated "verify every requirement" step? */
 int tplan_is_verify_step(const tplan_t *tp, const step_t *s);
 void tplan_render_status(tplan_t *tp, buf_t *out);
+void tplan_render_status_stable(tplan_t *tp, buf_t *out); /* without what changes with every call */
 /* Static execution rules (stable, part of the system prompt). */
 void tplan_render_rules(buf_t *out);
 /* status + rules (used by tests / one-shot rendering). */

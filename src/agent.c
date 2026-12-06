@@ -51,6 +51,8 @@ void agent_clear(agent_t *a)
     a->messages = json_array();
     a->last_context = 0;
     a->tidied_ctx = 0;
+    free(a->status_sig);
+    a->status_sig = NULL;
 }
 
 void agent_update_tools(agent_t *a)
@@ -263,9 +265,9 @@ char *agent_system_prompt(agent_t *a)
         /* only the stable part here: the plan state changes every step and would
            invalidate the prompt cache, so it is sent as <plan_status> instead */
         buf_puts(&b, "\n<plan_execution>\nA structured plan is active. Its current state "
-                     "(steps, journal, current step) is in the <plan_status> "
-                     "block at the end of the latest user message; always follow the newest "
-                     "one.\n");
+                     "(steps, journal, current step) is in a <plan_status> block in the "
+                     "conversation. tinycode sends a new one when the state changes; always "
+                     "follow the newest one.\n");
         tplan_render_rules(&b);
         buf_puts(&b, "</plan_execution>\n");
     }
@@ -291,6 +293,68 @@ char *agent_plan_status(agent_t *a)
     tplan_render_status(a->tp, &b);
     buf_puts(&b, "</plan_status>");
     return buf_detach(&b);
+}
+
+#define STATUS_OPEN "<plan_status>"
+
+/* The plan status stays where it was put, as a part of the conversation, until the plan
+   state changes. A note that moved to the end with every request made the server compute
+   it again each time (and the assistant turn before it). */
+static void attach_status(agent_t *a)
+{
+    char *status = agent_plan_status(a);
+    json_value *m, *b, *last, *content, *nb;
+    buf_t sig;
+    int present = 0;
+    if (!status) return;
+    last = json_last(a->messages);
+    if (!last || strcmp(json_get_str(last, "role", ""), "user")) {
+        free(status);
+        return;
+    }
+    buf_init(&sig);
+    tplan_render_status_stable(a->tp, &sig);
+    for (m = a->messages->u.kids.head; m && !present; m = m->next) {
+        content = json_get(m, "content");
+        if (!content || content->type != JSON_ARRAY) continue;
+        for (b = content->u.kids.head; b; b = b->next)
+            if (!strncmp(json_get_str(b, "text", ""), STATUS_OPEN, sizeof STATUS_OPEN - 1))
+                present = 1;
+    }
+    if (present && a->status_sig && !strcmp(a->status_sig, buf_str(&sig))) {
+        buf_free(&sig);
+        free(status);
+        return;
+    }
+    /* the state changed: the older copies only mislead and fill the context */
+    for (m = a->messages->u.kids.head; m; m = m->next) {
+        content = json_get(m, "content");
+        if (!content || content->type != JSON_ARRAY) continue;
+        for (b = content->u.kids.head; b; b = b->next)
+            if (!strncmp(json_get_str(b, "text", ""), STATUS_OPEN, sizeof STATUS_OPEN - 1))
+                json_set(b, "text", json_string("[an older plan status was here - the "
+                                                "newest one is further down]"));
+    }
+    content = json_get(last, "content");
+    if (!content || content->type != JSON_ARRAY) {
+        json_value *arr = json_array();
+        const char *text = content ? json_str(content, "") : "";
+        if (*text) {
+            json_value *tb = json_object();
+            json_set(tb, "type", json_string("text"));
+            json_set(tb, "text", json_string(text));
+            json_push(arr, tb);
+        }
+        json_set(last, "content", arr);
+        content = arr;
+    }
+    nb = json_object();
+    json_set(nb, "type", json_string("text"));
+    json_set(nb, "text", json_string(status));
+    json_push(content, nb);
+    free(a->status_sig);
+    a->status_sig = buf_detach(&sig);
+    free(status);
 }
 
 /* ---------------- llm callbacks ---------------- */
@@ -1357,7 +1421,8 @@ static int run_loop(agent_t *a)
             }
         }
         system = agent_system_prompt(a);
-        status = agent_plan_status(a);
+        attach_status(a);
+        status = NULL;
         memset(&req, 0, sizeof req);
         req.system = system;
         agent_update_tools(a); /* the profile may have changed (/profile, /model) */
@@ -1900,7 +1965,8 @@ static int ask_model_yes_no(agent_t *a, const char *question)
     append_user_text(a, question);
     agent_update_tools(a);
     system = agent_system_prompt(a);
-    status = agent_plan_status(a);
+    attach_status(a);
+    status = NULL;
     memset(&req, 0, sizeof req);
     req.system = system;
     req.tools = a->tools;
@@ -2970,7 +3036,7 @@ int agent_compact(agent_t *a, const char *instructions)
     buf_free(&prompt);
 
     system = agent_system_prompt(a);
-    status = agent_plan_status(a); /* the summary should know the plan state too */
+    status = NULL; /* the plan state is in the conversation already */
     memset(&req, 0, sizeof req);
     req.system = system;
     req.tools = a->tools;

@@ -503,22 +503,22 @@ check "planok: no extra requests" [ ! -f "$T/log/req_8.json" ]
 check "planok: no thinking field by default" hasnt "$T/log/req_3.json" '"thinking":'
 check "planok: /todo shows checklist" has "$T/out" 'done when: a.txt exists'
 # stable prefix: the system prompt stays byte-identical while the plan runs (req 2-7);
-# the plan state travels as <plan_status> at the end of the last user message only,
-# never in the history
+# the plan state is in the conversation once, as <plan_status>, and stays where it was put
+# until the state changes
 sysof() { sed -n 's/.*"system":\(.*\),"tools":.*/\1/p' "$T/log/req_$1.json"; }
 msgsof() { sed 's/.*"messages"://' "$T/log/req_$1.json"; }
 tailof() { sed 's/.*"role":"user"//' "$T/log/req_$1.json"; }
 sys_same=1; status_ok=1
 for n in 3 4 5 6 7; do
     [ "$(sysof $n)" = "$(sysof 2)" ] || sys_same=0
-    tailof $n | grep -q '<plan_status>' || status_ok=0
     [ "$(msgsof $n | grep -o '<plan_status>' | wc -l | tr -d ' ')" = 1 ] || status_ok=0
 done
 check "planok: system prompt non-empty" [ -n "$(sysof 2)" ]
 check "planok: system prompt identical across plan steps" [ "$sys_same" = 1 ]
 check "planok: status pointer in system prompt" sh -c 'echo "$1" | grep -q "<plan_status> block"' x "$(sysof 3)"
 check "planok: no step state in system prompt" sh -c '! echo "$1" | grep -q -e "CURRENT STEP [0-9]" -e "<plan title="' x "$(sysof 5)"
-check "planok: plan_status once, in the last user message" [ "$status_ok" = 1 ]
+check "planok: plan_status once in the conversation" [ "$status_ok" = 1 ]
+check "planok: status stays in its message inside a step" sh -c '[ "$(echo "$1" | grep -o "<plan_status>.*" | cut -c1-400)" = "$(echo "$2" | grep -o "<plan_status>.*" | cut -c1-400)" ]' x "$(msgsof 3)" "$(msgsof 4)"
 check "planok: step 2 status in last message" sh -c 'echo "$1" | grep -q "CURRENT STEP 2: Create files"' x "$(tailof 5)"
 
 # 21. the model reports but says the step is not finished -> it is sent back to work
@@ -1338,7 +1338,8 @@ step_context = keep"
 run_tc -p "/plan resume j"
 stop_mock
 check "journal: write logged" has "$T/work/plans/j.json" '"log":"wrote a.txt\\nran `cat a.txt` -> exit 0"'
-check "journal: in prompt" has "$T/log/req_3.json" 'did: wrote a.txt; ran `cat a.txt` -> exit 0'
+check "journal: not repeated inside its own step" hasnt "$T/log/req_3.json" 'did: wrote a.txt'
+check "journal: in the prompt of the next step" has "$T/log/req_5.json" 'did: wrote a.txt; ran `cat a.txt` -> exit 0'
 check "journal: report saved" has "$T/work/plans/j.json" '"note":"a.txt holds the config"'
 check "journal: report visible to the next step" has "$T/log/req_5.json" '1. Make file - a.txt holds the config'
 check "journal: md has log" has "$T/work/plans/j.md" '    - wrote a.txt'

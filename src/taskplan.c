@@ -2719,6 +2719,17 @@ void tplan_render_prompt(tplan_t *tp, buf_t *out)
     tplan_render_rules(out);
 }
 
+/* set while the status is rendered only to see whether it changed: the log of the active
+   step grows with every call of the model and is left out */
+static int g_status_stable;
+
+void tplan_render_status_stable(tplan_t *tp, buf_t *out)
+{
+    g_status_stable = 1;
+    tplan_render_status(tp, out);
+    g_status_stable = 0;
+}
+
 void tplan_render_status(tplan_t *tp, buf_t *out)
 {
     int i;
@@ -2752,8 +2763,9 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
         for (i = 0; i < tp->n; i++) {
             const step_t *s = &tp->steps[i];
             const char *l;
+            int own = g_status_stable && (s == cur || s->status == STEP_ACTIVE);
             if (s->status == STEP_PENDING && !(s->log && *s->log)) continue;
-            if (!*s->note && !(s->log && *s->log)) continue;
+            if (!*s->note && (own || !(s->log && *s->log))) continue;
             if (!any) buf_puts(out, "\n<journal>\n");
             any = 1;
             buf_printf(out, "%d. %s", s->id, s->title);
@@ -2768,7 +2780,7 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
                 else
                     buf_printf(out, " - %s", s->note);
             }
-            if (s->log && *s->log) {
+            if (s->log && *s->log && !own) {
                 /* done steps: last 6 entries; the active step: everything */
                 const char *start = s->log;
                 if (s != cur && s->status != STEP_ACTIVE) {

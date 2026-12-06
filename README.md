@@ -147,8 +147,10 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
 ### Pomoc menším modelům (rychlost a spolehlivost)
 
 - **Stabilní začátek promptu:** systémový prompt se mezi kroky nemění. Stav plánu
-  (aktuální krok, deník) chodí jako blok `<plan_status>` na konci poslední zprávy
-  a do historie se neukládá. Ollama tak znovu použije už spočítaný začátek konverzace
+  (aktuální krok, deník) je v konverzaci jednou, jako blok `<plan_status>`, a zůstává
+  tam, kam byl vložen, dokud se stav nezmění (nový krok, ověřený požadavek, kompakce).
+  Dřív se s každým požadavkem stěhoval na konec poslední zprávy a server ho pokaždé
+  počítal znovu. Ollama tak znovu použije celý už spočítaný začátek konverzace
   (KV cache) a u Anthropicu funguje prompt caching.
 - **`<profil>.think = auto`** (jen Ollama): model přemýšlí jen tam, kde se to vyplatí.
   Přemýšlení je zapnuté na začátku tahu, na novém kroku plánu, v plánovacím režimu,
