@@ -156,8 +156,11 @@ Klíče profilu: `base_url`, `api_key`, `model`, `max_tokens`, `cache_control`, 
   Přemýšlení je zapnuté na začátku tahu, na novém kroku plánu, v plánovacím režimu,
   v kontrolním bodě, ve fázích s dokumentem, review nebo ověřováním a po chybě
   nástroje. U běžných kol s nástroji je vypnuté. Po zacyklení nebo useknutí odpovědi
-  je vypnuté vždy. Další hodnoty: `on`, `off` a `model` (výchozí: pole
-  `thinking` se neposílá).
+  je vypnuté vždy. Přepnutí režimu je součástí promptu, který server sestavuje, a ne
+  na jeho konci: požadavek v druhém režimu nemá z cache co použít a celý kontext se
+  počítá znovu. Proto se režim mění jen v krátké konverzaci (do 8k tokenů); delší si
+  drží ten, který má. Řádek `[request …]` přepnutí hlásí jako `thinking switched`.
+  Další hodnoty: `on`, `off` a `model` (výchozí: pole `thinking` se neposílá).
 - **`<profil>.effort = low`:** jak moc má model přemýšlet, když přemýšlí. Posílá se jako
   `output_config.effort`. U Ollamy je to jediná páka na délku přemýšlení (`budget_tokens`
   přijme, ale nedodržuje) a platné názvy určuje model: vypíše je

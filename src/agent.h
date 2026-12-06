@@ -48,6 +48,7 @@ typedef struct {
     usage_t total;            /* session totals */
     double cost;              /* estimated USD */
     long long last_context;   /* tokens in the last request */
+    int think_last;           /* think = auto: the mode of the last request */
     char *status_sig;         /* the plan status that is in the conversation now (its stable part) */
     long long tidied_ctx;     /* estimated context right after the last tidying of the history */
     int turns;                /* API requests made */

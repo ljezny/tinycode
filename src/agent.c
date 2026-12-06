@@ -1037,6 +1037,7 @@ static void detect_context(agent_t *a, int loaded_retry);
 /* think = auto: think where it pays off (start of a turn, a new plan step, planning,
    analysis/design/review/verification, after a tool error); routine tool rounds run
    without thinking. Not for Anthropic (thinking there needs signed blocks kept). */
+#define THINK_SWITCH_MAX 8000 /* tokens of context up to which the mode may change */
 static int think_mode(agent_t *a, int turn, int stuck);
 int agent_think_first(agent_t *a) { return think_mode(a, 0, 0); }
 
@@ -1051,13 +1052,22 @@ static int think_mode(agent_t *a, int turn, int stuck)
         step_t *cur = a->tp && tplan_is_open(a->tp) ? tplan_current(a->tp) : NULL;
         const phase_t *ph = cur ? tplan_step_phase(a->tp, cur) : NULL;
         int new_step = cur && cur->id != a->think_step;
+        int want = LLM_THINK_OFF;
         if (cur) a->think_step = cur->id;
-        if (stuck) return LLM_THINK_OFF; /* looping or cut off: act, do not deliberate */
-        if (turn == 0 || a->plan_mode || a->tool_err || new_step) return LLM_THINK_ON;
+        if (stuck) /* looping or cut off: act, do not deliberate */
+            return a->think_last = LLM_THINK_OFF;
+        if (turn == 0 || a->plan_mode || a->tool_err || new_step) want = LLM_THINK_ON;
         if (ph && (ph->doc[0] || ph->readcode || ph->review || ph->verify))
-            return LLM_THINK_ON;
+            want = LLM_THINK_ON;
+        /* The switch is a part of the prompt the server renders, and not at its end: a
+           request with the other mode finds nothing to reuse and the whole context is
+           computed again. That is cheap while the conversation is short and costs
+           minutes later, so a long conversation keeps the mode it has. */
+        if (a->think_last && want != a->think_last && a->last_context > THINK_SWITCH_MAX &&
+            !new_step && turn != 0)
+            return a->think_last;
+        return a->think_last = want;
     }
-    return LLM_THINK_OFF;
 }
 
 /* Output limit for command results: ~15% of the context (bytes ~ 4 x tokens). */
@@ -1358,8 +1368,10 @@ void agent_record_speed(agent_t *a, const llm_result *res)
             char rd[32], wr[32];
             fmt_tokens(rd, sizeof rd, res->usage.cache_read);
             fmt_tokens(wr, sizeof wr, res->usage.cache_write);
-            ui_info("[request %s tok: cache read %s, written %s - first token after %.1fs%s]",
-                    tok, rd, wr, (double)res->ttft_ms / 1000.0, gen);
+            ui_info("[request %s tok: cache read %s, written %s%s - first token after "
+                    "%.1fs%s]", tok, rd, wr,
+                    strstr(res->prefix, "thinking switched") ? ", thinking switched" : "",
+                    (double)res->ttft_ms / 1000.0, gen);
         } else if (res->full_prefill) {
             ui_info("[request %s tok: nothing to reuse (%s) - prefill %.1fs%s]", tok,
                     res->prefix, (double)res->ttft_ms / 1000.0, gen);
@@ -1367,8 +1379,10 @@ void agent_record_speed(agent_t *a, const llm_result *res)
             ui_info("[request %s tok: first request - prefill %.1fs%s]", tok,
                     (double)res->ttft_ms / 1000.0, gen);
         } else {
-            ui_info("[request %s tok: same prefix %.0f%%, ~%s new - prefill %.1fs%s%s]", tok,
-                    res->prefix_pct, fresh, (double)res->ttft_ms / 1000.0, gen,
+            ui_info("[request %s tok: same prefix %.0f%%, ~%s new%s - prefill %.1fs%s%s]", tok,
+                    res->prefix_pct, fresh,
+                    strstr(res->prefix, "thinking switched") ? ", thinking switched" : "",
+                    (double)res->ttft_ms / 1000.0, gen,
                     a->last_lost ? " - CACHE LOST: the server took as long as for the "
                                    "whole context" : "");
         }

@@ -434,6 +434,29 @@ double llm_prefix_diff(const char *a, const char *b, char *out, size_t outlen, i
         snprintf(out, outlen, "first request");
         return -1;
     }
+    {   /* the options before the system prompt (max_tokens, thinking) are not a part of
+           the prompt text: compare from the system prompt on, and say when they changed */
+        const char *ha = strstr(a, ",\"system\":"), *hb = strstr(b, ",\"system\":");
+        if (!ha) ha = strstr(a, ",\"messages\":");
+        if (!hb) hb = strstr(b, ",\"messages\":");
+        if (ha && hb && ((ha - a) != (hb - b) || memcmp(a, b, (size_t)(hb - b)))) {
+            size_t hl = (size_t)(hb - b), al = strlen(ha);
+            char *na = malloc(hl + al + 1), rest[160];
+            const char *ta = strstr(a, ",\"thinking\":"), *tb = strstr(b, ",\"thinking\":");
+            int think_changed;
+            double r;
+            if (ta && ta > ha) ta = NULL;
+            if (tb && tb > hb) tb = NULL;
+            think_changed = (!ta != !tb) || (ta && tb && strncmp(ta, tb, 28));
+            if (!na) return 0;
+            memcpy(na, b, hl);
+            memcpy(na + hl, ha, al + 1);
+            r = llm_prefix_diff(na, b, rest, sizeof rest, full);
+            free(na);
+            snprintf(out, outlen, "%s%s", think_changed ? "thinking switched; " : "", rest);
+            return r;
+        }
+    }
     while (a[i] && a[i] == b[i]) i++;
     if (!a[i] && !b[i]) {
         snprintf(out, outlen, "identical to the previous request");

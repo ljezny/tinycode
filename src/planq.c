@@ -780,6 +780,16 @@ static int check_steps(pq_t *q, json_value *ans, buf_t *err)
     return err->len ? -1 : 0;
 }
 
+/* One step per phase: the model works a phase in one conversation and a weak model that
+   may split it spreads one job over several steps (three "environment checks" that each
+   read the sources again). Only the plain working phase of a plain task ("do") may be
+   a list of steps. */
+static int one_step(const pq_t *q, const phase_t *ph)
+{
+    return q->sdlc || q->bug || !strcmp(ph->key, "environment") || ph->doc[0] || ph->run ||
+           ph->runfail || ph->repro || ph->readcode || ph->review || ph->verify;
+}
+
 /* The steps of the phases tinycode does not generate itself: for every phase of the
    template what exactly is done in this task and how to tell it is finished. Without
    phases (a free template) a plain list of steps. Fills in[steps] (and the title, when
@@ -833,7 +843,7 @@ static int form_steps(pq_t *q, json_value *in)
                 }
                 /* one step per phase; only a plain working phase of a plan without
                    iterations (the "do" of a task) may be a list of steps */
-                if (q->sdlc || ph->doc[0] || ph->run || ph->runfail || ph->repro || ph->readcode)
+                if (one_step(q, ph))
                     buf_printf(&schema, "%s\"%s\":{\"description\":\"The ONE step of the "
                                         "phase '%s'%s\",%s", n++ ? "," : "", ph->key, ph->title,
                                ph->optional ? ". Optional: leave it out when the request does "
@@ -879,7 +889,7 @@ static int form_steps(pq_t *q, json_value *in)
                 const phase_t *ph = &q->phases[k];
                 const json_value *v = json_get(ans, ph->key), *s;
                 if (gen_phase(ph) || !v || v->type != JSON_ARRAY) continue;
-                if (ph->doc[0] && json_count(v) > 1) {
+                if (one_step(q, ph) && json_count(v) > 1) {
                     /* a phase that ends with a document is one step: tinycode asks for
                        the document section by section there. Several steps given for it
                        are folded into one. */

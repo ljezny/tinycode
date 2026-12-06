@@ -211,6 +211,21 @@ check "places: with the new text" has "$T/log/req_5.json" '150\\tLINE150 of the 
 check "places: the earlier read too" has "$T/log/req_5.json" 'src.txt, lines 20-29'
 check "places: answer" has "$T/out" 'Places done.'
 
+# 4b4. think = auto: a long conversation keeps its thinking mode (a switch costs the cache)
+setup thinkkeep
+resp_tool "$S/resp_1" t1 bash '{"command":"echo hi"}'
+resp_tool "$S/resp_2" t2 read_file '{"path":"missing.txt"}'
+resp_text "$S/resp_3" "Keep done."
+sed 's/"input_tokens":100/"input_tokens":20000/' "$S/resp_2" > "$S/resp_2.new" && mv "$S/resp_2.new" "$S/resp_2"
+start_mock "mock.context_limit = 32768
+mock.think = auto"
+run_tc --mode auto -p "go"
+stop_mock
+check "thinkkeep: on at the start" has "$T/log/req_1.json" '"thinking":{"type":"enabled"'
+check "thinkkeep: off after a routine tool" has "$T/log/req_2.json" '"thinking":{"type":"disabled"}'
+check "thinkkeep: stays off after an error in a long conversation" has "$T/log/req_3.json" '"thinking":{"type":"disabled"}'
+check "thinkkeep: switch named in the request line" has "$T/err" 'thinking switched'
+
 # 4c. a long source file is read as an outline, one definition by name
 setup outline
 { printf 'final class Player {\n    func load() {\n        work()\n    }\n'
@@ -1418,7 +1433,7 @@ check "ptype: report doc linked" has "$T/work/plans/tls-libs.md" 'REPORT.md'
 # 40. /plan bug: reproduce (must fail) -> root cause -> fix -> same repro passes -> regression -> review
 setup bugfix
 resp_tool "$S/resp_1" p0 answer '{"title":"Missing","symptom":"fixed.txt is missing","expected":"the file exists","trigger":"ls"}'
-resp_tool "$S/resp_2" p1 answer '{"environment":[{"title":"env","done_when":"ok"}],"reproduce":[{"title":"Reproduce","done_when":"fails"}],"rootcause":[{"title":"Root cause","done_when":"found"}],"fix":[{"title":"Fix","done_when":"fixed"}],"verify":[{"title":"Verify","done_when":"passes"}],"regression":[{"title":"Regression test","done_when":"test"}],"review":[{"title":"Review","done_when":"read"}]}'
+resp_tool "$S/resp_2" p1 answer '{"environment":[{"title":"env","done_when":"ok"},{"title":"env two","detail":"read the sources","done_when":"read"}],"reproduce":[{"title":"Reproduce","done_when":"fails"}],"rootcause":[{"title":"Root cause","done_when":"found"}],"fix":[{"title":"Fix","done_when":"fixed"},{"title":"Fix more","done_when":"fixed too"}],"verify":[{"title":"Verify","done_when":"passes"}],"regression":[{"title":"Regression test","done_when":"test"}],"review":[{"title":"Review","done_when":"read"}]}'
 resp_text "$S/resp_3" "sh ok"
 yes 4
 resp_tool "$S/resp_5" c1 answer '{"build":"","test":""}'
@@ -1452,6 +1467,9 @@ yes 32
 start_mock "mode = auto"
 run_tc_stdin '/plan bug fixed.txt chybi\ny\n/exit\n'
 stop_mock
+check "bugfix: several environment steps folded into one" [ "$(grep -o '"phase":"environment"' "$T/work/plans/missing.json" | wc -l | tr -d ' ')" = 1 ]
+check "bugfix: several fix steps folded into one" [ "$(grep -o '"phase":"fix"' "$T/work/plans/missing.json" | wc -l | tr -d ' ')" = 1 ]
+check "bugfix: folded step keeps the details" has "$T/work/plans/missing.json" 'env two: read the sources'
 check "bugfix: type from command" has "$T/out" 'plan type: bugfix'
 check "bugfix: bug form used" has "$T/log/req_1.json" '"symptom":{'
 check "bugfix: told not to guess the cause" has "$T/log/req_1.json" 'do NOT guess why it happens'
