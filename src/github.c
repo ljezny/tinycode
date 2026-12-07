@@ -238,11 +238,20 @@ static int wt_prepare(gh_t *g, int issue, char *wt, size_t n)
 }
 
 /* Commit everything in the working copy. 1 committed, 0 nothing to commit, -1 failed. */
-static int commit_all(const char *wt, const char *msg)
+static int commit_all(const char *wt, const char *msg, const char *body)
 {
     run(wt, NULL, "git", "add", "-A", NULL);
     if (run(wt, NULL, "git", "diff", "--cached", "--quiet", NULL) == 0) return 0;
+    if (body && *body)
+        return run(wt, NULL, "git", "commit", "-q", "-m", msg, "-m", body, NULL) == 0 ? 1 : -1;
     return run(wt, NULL, "git", "commit", "-q", "-m", msg, NULL) == 0 ? 1 : -1;
+}
+
+static int push_branch(const char *wt, const char *br)
+{
+    char ref[200];
+    snprintf(ref, sizeof ref, "HEAD:refs/heads/%s", br);
+    return run(wt, NULL, "git", "push", "-q", "origin", ref, NULL);
 }
 
 /* Commits in HEAD that ref does not have (-1 when ref is unknown). */
@@ -269,10 +278,9 @@ static void one_line(buf_t *out, const char *s, size_t max)
     if (s[i]) buf_puts(out, "...");
 }
 
-/* What the plan did, as Markdown; returns ST_OK when all of it is finished. */
-static int plan_summary(agent_t *a, buf_t *out)
+/* The plan as a Markdown checklist; returns ST_OK when all of it is finished. */
+static int plan_checklist(tplan_t *tp, buf_t *out)
 {
-    tplan_t *tp = a->tp;
     int i, st = ST_OK;
     if (!tp) {
         buf_puts(out, "No plan could be made for this.\n");
@@ -283,9 +291,12 @@ static int plan_summary(agent_t *a, buf_t *out)
                tp->n);
     for (i = 0; i < tp->n; i++) {
         const step_t *s = &tp->steps[i];
-        if (s->status == STEP_SKIPPED && s->note && !strncmp(s->note, "NOT FINISHED", 12))
-            st = ST_PARTIAL;
-        buf_printf(out, "- %d. %s (%s)", s->id, s->title, tplan_status_name(s->status));
+        int unfinished = s->status == STEP_SKIPPED && s->note &&
+                         !strncmp(s->note, "NOT FINISHED", 12);
+        if (unfinished) st = ST_PARTIAL;
+        buf_printf(out, "- [%c] %d. %s", s->status == STEP_DONE ? 'x' : ' ', s->id, s->title);
+        if (s->status != STEP_DONE && s->status != STEP_PENDING)
+            buf_printf(out, " (%s)", tplan_status_name(s->status));
         if (s->note && *s->note) {
             buf_puts(out, ": ");
             one_line(out, s->note, 300);
@@ -300,6 +311,92 @@ static int plan_summary(agent_t *a, buf_t *out)
             buf_putc(out, '\n');
         }
     return st;
+}
+
+/* Open pull request of a branch: its URL to out ("" if none). */
+static void pr_of(gh_t *g, const char *br, buf_t *out)
+{
+    buf_reset(out);
+    run(g->root, out, "gh", "pr", "list", "--head", br, "--state", "open", "--json", "url",
+        "--jq", ".[0].url", NULL);
+    trim(out);
+}
+
+/* Write the description of the pull request (the plan and how far it is) to a file. */
+static void pr_body(gh_t *g, int issue, const char *checklist, char *path, size_t n)
+{
+    buf_t b;
+    buf_init(&b);
+    buf_printf(&b, MARK " -->\nCloses #%d\n\n%s\n\n---\n*Made by tinycode %s with `%s`: one "
+                   "commit for every step of the plan. Comment on this pull request or review "
+                   "it, and tinycode makes the changes.*\n", issue, checklist, TC_VERSION,
+               config_active(g->cfg)->model);
+    snprintf(path, n, "%s/" WORK "/pr.md", g->root);
+    tc_write_file(path, b.p, b.len);
+    buf_free(&b);
+}
+
+/* A plan that runs shows in git: the plan itself is the first (empty) commit and opens
+   the pull request as a draft, every step that changed something is a commit of its own,
+   pushed at once, and the checklist in the pull request is kept up to date. */
+typedef struct {
+    gh_t *g;
+    int issue;
+    int owns_pr;        /* the work for the issue itself: it opens and describes the PR */
+    const char *title;  /* of the issue */
+    const char *wt;
+} hook_t;
+
+static void plan_hook(void *ctx, tplan_t *tp, const step_t *s)
+{
+    hook_t *h = ctx;
+    gh_t *g = h->g;
+    char br[64], ref[200], path[1200];
+    buf_t m, list, url;
+    int pushed = 1;
+
+    snprintf(br, sizeof br, BRANCH "%d", h->issue);
+    buf_init(&m);
+    buf_init(&list);
+    buf_init(&url);
+    if (!s) {
+        snprintf(ref, sizeof ref, "origin/%s", g->base);
+        if (!h->owns_pr) goto out;
+        if (ahead_of(h->wt, ref) <= 0) { /* a pull request needs a commit: the plan is it */
+            plan_checklist(tp, &list);
+            buf_printf(&m, "Plan: %s (#%d)", tp->title, h->issue);
+            run(h->wt, NULL, "git", "commit", "-q", "--allow-empty", "-m", buf_str(&m), "-m",
+                buf_str(&list), NULL);
+            buf_reset(&list);
+        }
+    } else {
+        buf_printf(&m, "Step %d: %s (#%d)", s->id, s->title, h->issue);
+        if (commit_all(h->wt, buf_str(&m), s->note) != 1) pushed = 0;
+    }
+    if (pushed && push_branch(h->wt, br) != 0) {
+        ui_error("github: git push failed - the commits stay in %s", h->wt);
+        goto out;
+    }
+    if (!h->owns_pr) goto out;
+    plan_checklist(tp, &list);
+    pr_body(g, h->issue, buf_str(&list), path, sizeof path);
+    pr_of(g, br, &url);
+    if (url.len) {
+        run(g->root, NULL, "gh", "pr", "edit", br, "--body-file", path, NULL);
+    } else if (run(g->root, &url, "gh", "pr", "create", "--head", br, "--base", g->base,
+                   "--title", h->title, "--body-file", path, "--draft", NULL) == 0) {
+        trim(&url);
+        buf_reset(&m);
+        buf_printf(&m, "Working on it: %s (a draft for now). The plan is in the pull request; "
+                       "every finished step is a commit there.", buf_str(&url));
+        post(g, "issue", h->issue, "", buf_str(&m));
+        ui_info("[github: issue #%d - %s]", h->issue, buf_str(&url));
+    }
+    remove(path);
+out:
+    buf_free(&m);
+    buf_free(&list);
+    buf_free(&url);
 }
 
 /* Keep the computer awake while pid lives (macOS). */
@@ -322,7 +419,7 @@ static pid_t keep_awake(pid_t pid)
    goes on with the plan a stopped run left in the plans directory). The answer / what the
    plan did comes back in result. */
 static int job(gh_t *g, int kind, const char *wt, const char *plans, const char *text,
-               buf_t *result)
+               hook_t *hook, buf_t *result)
 {
     char rpath[1200];
     pid_t pid, awake;
@@ -361,6 +458,8 @@ static int job(gh_t *g, int kind, const char *wt, const char *plans, const char 
             tc_strlcpy(cfg.plans_dir, plans, sizeof cfg.plans_dir);
             agent_init(&a, &cfg, 0, NULL);
             a.unattended = 1;
+            a.plan_hook = plan_hook;
+            a.hook_ctx = hook;
             if (tplan_latest(cfg.plans_dir, latest, sizeof latest) == 0 &&
                 agent_plan_load(&a, "") == 0) {
                 if (tplan_is_open(a.tp)) agent_plan_continue(&a); /* a stopped run goes on */
@@ -372,7 +471,7 @@ static int job(gh_t *g, int kind, const char *wt, const char *plans, const char 
                 a.plan_type[0] = 0;
                 agent_user_turn(&a, text);
             }
-            code = plan_summary(&a, &out);
+            code = plan_checklist(a.tp, &out);
         }
         ui_end_response();
         if (tc_interrupted) code = ST_INTR;
@@ -482,7 +581,7 @@ static void do_analyse(gh_t *g, const json_value *is, const char *seen)
              "Your last message is posted to the issue as a comment exactly as you write it, "
              "so write that comment (Markdown) and nothing else.\n\n");
     issue_text(g, is, &text);
-    st = job(g, JOB_ANALYSE, wt, "", buf_str(&text), &res);
+    st = job(g, JOB_ANALYSE, wt, "", buf_str(&text), NULL, &res);
     if (st == ST_OK) {
         buf_printf(&c, "%s\n\n---\n*Comment to refine this analysis, or write `/implement` and "
                        "tinycode makes the change and opens a pull request.*", buf_str(&res));
@@ -515,17 +614,17 @@ static int plans_dir(gh_t *g, int issue, const char *kind, const char *seen, cha
 
 static void do_implement(gh_t *g, const json_value *is, const char *seen)
 {
-    int num = (int)json_get_num(is, "number", 0), st, ahead;
+    int num = (int)json_get_num(is, "number", 0), st, ahead, rc = 0;
     const char *title = json_get_str(is, "title", "");
-    char wt[1100], plans[1200], br[64], ref[200], nstr[16], bpath[1200];
+    char wt[1100], plans[1200], br[64], ref[200], bpath[1200];
     buf_t text, res, c, out;
+    hook_t hook;
 
     ui_info("[github: issue #%d - implementing: %s]", num, title);
     if (wt_prepare(g, num, wt, sizeof wt) != 0 ||
         plans_dir(g, num, "implement", seen, plans, sizeof plans) != 0)
         return;
     snprintf(br, sizeof br, BRANCH "%d", num);
-    snprintf(nstr, sizeof nstr, "%d", num);
     buf_init(&text);
     buf_init(&res);
     buf_init(&c);
@@ -534,11 +633,17 @@ static void do_implement(gh_t *g, const json_value *is, const char *seen)
     buf_puts(&text, "\nMake the change this issue asks for, in this working copy. tinycode "
                     "commits the result and opens the pull request itself: do not run git "
                     "commit, git push or gh.");
-    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), &res);
+    hook.g = g;
+    hook.issue = num;
+    hook.owns_pr = 1;
+    hook.title = title;
+    hook.wt = wt;
+    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), &hook, &res);
     if (st == ST_INTR) goto out;
 
+    /* what the steps left uncommitted, then the pull request gets its final state */
     buf_printf(&c, "%s (#%d)", title, num);
-    if (commit_all(wt, buf_str(&c)) < 0) {
+    if (commit_all(wt, buf_str(&c), NULL) < 0) {
         buf_reset(&c);
         buf_printf(&c, "The change is made in the working copy but `git commit` failed "
                        "(is user.name / user.email set?).\n\n%s", buf_str(&res));
@@ -553,46 +658,36 @@ static void do_implement(gh_t *g, const json_value *is, const char *seen)
         post(g, "issue", num, seen, buf_str(&c));
         goto out;
     }
-    snprintf(ref, sizeof ref, "HEAD:refs/heads/%s", br);
-    if (run(wt, NULL, "git", "push", "-q", "origin", ref, NULL) != 0) {
+    if (push_branch(wt, br) != 0) {
         buf_printf(&c, "The change is committed on the local branch `%s`, but `git push` "
                        "failed.\n\n%s", br, buf_str(&res));
         post(g, "issue", num, seen, buf_str(&c));
         goto out;
     }
-    /* the pull request: a new one, or the one this branch has already */
-    run(g->root, &out, "gh", "pr", "list", "--head", br, "--state", "open", "--json", "url",
-        "--jq", ".[0].url", NULL);
-    trim(&out);
-    if (!out.len) {
-        int rc;
-        buf_printf(&c, MARK " -->\nCloses #%d\n\n%s\n\n---\n*Made by tinycode %s with `%s`. "
-                       "Comment on this pull request or review it, and tinycode makes the "
-                       "changes.*\n", num, buf_str(&res), TC_VERSION,
-                   config_active(g->cfg)->model);
-        snprintf(bpath, sizeof bpath, "%s/" WORK "/pr.md", g->root);
-        tc_write_file(bpath, c.p, c.len);
+    pr_body(g, num, buf_str(&res), bpath, sizeof bpath);
+    pr_of(g, br, &out);
+    if (out.len) {
+        run(g->root, NULL, "gh", "pr", "edit", br, "--body-file", bpath, NULL);
+        if (st == ST_OK) run(g->root, NULL, "gh", "pr", "ready", br, NULL);
+    } else {
         rc = st == ST_OK
                  ? run(g->root, &out, "gh", "pr", "create", "--head", br, "--base", g->base,
                        "--title", title, "--body-file", bpath, NULL)
                  : run(g->root, &out, "gh", "pr", "create", "--head", br, "--base", g->base,
                        "--title", title, "--body-file", bpath, "--draft", NULL);
-        remove(bpath);
         trim(&out);
-        buf_reset(&c);
-        if (rc != 0 || !out.len) {
-            buf_printf(&c, "The branch `%s` is pushed, but the pull request could not be "
-                           "opened.\n\n%s", br, buf_str(&res));
-            post(g, "issue", num, seen, buf_str(&c));
-            goto out;
-        }
-        buf_printf(&c, "Pull request: %s%s", buf_str(&out),
-                   st == ST_OK ? "" : "\n\nIt is a draft: the plan did not finish, the pull "
-                                      "request says where it stopped.");
-    } else {
-        buf_printf(&c, "The pull request %s has the new commits.\n\n%s", buf_str(&out),
-                   buf_str(&res));
     }
+    remove(bpath);
+    if (rc != 0 || !out.len) {
+        buf_printf(&c, "The branch `%s` is pushed, but the pull request could not be "
+                       "opened.\n\n%s", br, buf_str(&res));
+        post(g, "issue", num, seen, buf_str(&c));
+        goto out;
+    }
+    buf_printf(&c, "Pull request: %s%s", buf_str(&out),
+               st == ST_OK ? " - finished, ready for review."
+                           : "\n\nIt stays a draft: the plan did not finish, the pull request "
+                             "says where it stopped.");
     post(g, "issue", num, seen, buf_str(&c));
     ui_info("[github: issue #%d - %s]", num, buf_str(&out));
 out:
@@ -668,9 +763,10 @@ static void do_revise(gh_t *g, const json_value *pr, int issue, const char *feed
                       const char *seen)
 {
     int num = (int)json_get_num(pr, "number", 0), st, news;
-    char wt[1100], plans[1200], br[64], ref[200], nstr[16];
+    char wt[1100], plans[1200], br[64], ref[200], nstr[16], start[64];
     buf_t text, res, c, out;
     json_value *is;
+    hook_t hook;
 
     ui_info("[github: pull request #%d - making the requested changes]", num);
     if (wt_prepare(g, issue, wt, sizeof wt) != 0 ||
@@ -700,25 +796,32 @@ static void do_revise(gh_t *g, const json_value *pr, int issue, const char *feed
         buf_printf(&text, "\nFiles the pull request changes so far:\n%.3000s\n", buf_str(&out));
     buf_puts(&text, "\ntinycode commits and pushes the result itself: do not run git commit, "
                     "git push or gh.");
-    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), &res);
+    hook.g = g;
+    hook.issue = issue;
+    hook.owns_pr = 0;
+    hook.title = "";
+    hook.wt = wt;
+    buf_reset(&out); /* where the branch is now: the steps push their commits themselves */
+    run(wt, &out, "git", "rev-parse", "HEAD", NULL);
+    trim(&out);
+    tc_strlcpy(start, buf_str(&out), sizeof start);
+    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), &hook, &res);
     if (st == ST_INTR) goto out;
 
     buf_printf(&c, "Changes after the review of #%d", num);
-    if (commit_all(wt, buf_str(&c)) < 0) {
+    if (commit_all(wt, buf_str(&c), NULL) < 0) {
         buf_reset(&c);
         buf_printf(&c, "The changes are made in the working copy but `git commit` failed.\n\n%s",
                    buf_str(&res));
         post(g, "pr", num, seen, buf_str(&c));
         goto out;
     }
-    snprintf(ref, sizeof ref, "origin/%s", br);
-    news = ahead_of(wt, ref);
+    news = ahead_of(wt, start);
     buf_reset(&c);
     if (news <= 0) {
         buf_printf(&c, "No change was made.\n\n%s", buf_str(&res));
     } else {
-        snprintf(ref, sizeof ref, "HEAD:refs/heads/%s", br);
-        if (run(wt, NULL, "git", "push", "-q", "origin", ref, NULL) != 0)
+        if (push_branch(wt, br) != 0)
             buf_printf(&c, "The changes are committed locally, but `git push` failed.\n\n%s",
                        buf_str(&res));
         else

@@ -1781,9 +1781,10 @@ case "$1 $2" in
 "repo view") echo '{"nameWithOwner":"me/proj","defaultBranchRef":{"name":"main"}}' ;;
 "issue list") cat "$GH_DIR/issues.json" ;;
 "issue view") exit 1 ;;
-"pr list") case "$*" in *--head*) ;; *) cat "$GH_DIR/prs.json" 2>/dev/null || echo "[]" ;; esac ;;
+"pr list") case "$*" in *--head*) [ -f "$GH_DIR/pr_body.md" ] && echo "https://github.com/me/proj/pull/7" ;; *) cat "$GH_DIR/prs.json" 2>/dev/null || echo "[]" ;; esac ;;
 "issue comment"|"pr comment") cat "$body" >> "$GH_DIR/$1_$3.md" ;;
-"pr create") cat "$body" > "$GH_DIR/pr_body.md"; echo "https://github.com/me/proj/pull/7" ;;
+"pr create") cat "$body" > "$GH_DIR/pr_body.md"; cp "$body" "$GH_DIR/pr_first.md"; echo "https://github.com/me/proj/pull/7" ;;
+"pr edit") cat "$body" > "$GH_DIR/pr_body.md" ;;
 esac
 exit 0
 GH
@@ -1847,10 +1848,18 @@ check "github: earlier analysis in the task" has "$T/log/req_4.json" 'The file i
 check "github: change pushed to the branch" [ "$(git --git-dir="$T/origin.git" show tinycode/issue-5:a.txt 2>/dev/null)" = x ]
 check "github: plans are not committed" sh -c '! git --git-dir="$1" ls-tree -r --name-only tinycode/issue-5 | grep -q -e plans -e tinycode' x "$T/origin.git"
 check "github: main checkout untouched" [ ! -f "$T/work/a.txt" ]
-check "github: pull request opened" has "$T/gh/calls" 'pr create --head tinycode/issue-5 --base main --title Add a greeting file'
-check "github: not a draft" hasnt "$T/gh/calls" '--draft'
+check "github: pull request opened as a draft" has "$T/gh/calls" 'pr create --head tinycode/issue-5 --base main --title Add a greeting file --body-file .* --draft'
+check "github: ...with the plan, nothing done yet" has "$T/gh/pr_first.md" '0 of 2 steps done'
+check "github: ...and open steps" has "$T/gh/pr_first.md" '^- \[ \] 2. Create files'
+check "github: start announced in the issue" has "$T/gh/issue_5.md" 'Working on it: https://github.com/me/proj/pull/7'
+check "github: the plan is the first commit" [ "$(git --git-dir="$T/origin.git" log --format=%s tinycode/issue-5 | tail -2 | head -1)" = "Plan: Make files (#5)" ]
+check "github: a step is a commit" [ "$(git --git-dir="$T/origin.git" log --format=%s -1 tinycode/issue-5)" = "Step 2: Create files (#5)" ]
+check "github: the step's report in the commit" sh -c 'git --git-dir="$1" log --format=%b -1 tinycode/issue-5 | grep -q "a.txt written"' x "$T/origin.git"
+check "github: a step without changes has no commit" [ "$(git --git-dir="$T/origin.git" rev-list --count main..tinycode/issue-5)" = 2 ]
 check "github: pull request closes the issue" has "$T/gh/pr_body.md" 'Closes #5'
+check "github: steps ticked in the pull request" has "$T/gh/pr_body.md" '^- \[x\] 2. Create files: a.txt written'
 check "github: plan in the pull request" has "$T/gh/pr_body.md" '2 of 2 steps done'
+check "github: draft made ready at the end" has "$T/gh/calls" 'pr ready tinycode/issue-5'
 check "github: link posted to the issue" has "$T/gh/issue_5.md" 'Pull request: https://github.com/me/proj/pull/7'
 check "github: answer marked with the comment" has "$T/gh/issue_5.md" 'seen=2026-01-01T11:00:00Z'
 check "github: no extra requests" [ ! -f "$T/log/req_11.json" ]
@@ -1863,7 +1872,10 @@ check "github: review comment in the task" has "$T/log/req_12.json" 'also add b.
 check "github: line comment in the task" has "$T/log/req_12.json" 'on a.txt, line 1'
 check "github: a stranger's comment is not" hasnt "$T/log/req_12.json" 'malware'
 check "github: review change pushed" [ "$(git --git-dir="$T/origin.git" show tinycode/issue-5:b.txt 2>/dev/null)" = y ]
-check "github: two commits on the branch" [ "$(git --git-dir="$T/origin.git" rev-list --count main..tinycode/issue-5)" = 2 ]
+check "github: the review step is a commit too" [ "$(git --git-dir="$T/origin.git" log --format=%s -1 tinycode/issue-5)" = "Step 2: Create files (#5)" ]
+check "github: three commits on the branch" [ "$(git --git-dir="$T/origin.git" rev-list --count main..tinycode/issue-5)" = 3 ]
+check "github: the description keeps the first plan" has "$T/gh/pr_body.md" 'Plan \*\*Make files'
+
 check "github: answer on the pull request" has "$T/gh/pr_7.md" 'The changes are pushed'
 check "github: marked with the newest comment" has "$T/gh/pr_7.md" 'seen=2026-01-02T02:00:00Z'
 check "github: one pull request only" [ "$(grep -c 'pr create' "$T/gh/calls")" = 1 ]

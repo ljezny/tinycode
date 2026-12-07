@@ -65,6 +65,10 @@ typedef struct {
     long long last_in;
     int unattended;           /* nobody to ask (tinycode --github): a plan is approved as made */
     char only_groups[32];     /* tool groups offered at all ("" = every group) */
+    /* called while a plan runs: with step = NULL when it starts, then after every step
+       that ended (done or skipped) */
+    void (*plan_hook)(void *ctx, tplan_t *tp, const step_t *step);
+    void *hook_ctx;
 } agent_t;
 
 void agent_init(agent_t *a, config_t *cfg, int interactive, perm_readline_fn rl);

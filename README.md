@@ -559,11 +559,15 @@ ani veřejnou adresu ne, na GitHub se jen ptá (každých `github_poll` sekund, 
 2. **Odpovíš komentářem** – rozbor se udělá znovu s celou diskuzí. Komentář začínající
    **`/implement`** spustí práci (jde napsat i hned do nového issue, pak se rozbor přeskočí).
 3. **Implementace:** z issue a diskuze se udělá plán (`/plan`, druh práce vybere model) a
-   provede se bez schvalování. Výsledek tinycode commitne na větev `tinycode/issue-N`, pushne
-   a otevře pull request s „Closes #N“ a s tím, co plán udělal. Když plán nedoběhl, je to
-   draft a v popisu je, kde skončil.
+   provede se bez schvalování. Průběh plánu je vidět v gitu:
+   - plán sám je první (prázdný) commit `Plan: … (#N)` na větvi `tinycode/issue-N`; hned se
+     pushne a otevře se **draft pull request** s „Closes #N“ a s plánem jako seznamem kroků,
+   - každý krok, který něco změnil, je vlastní commit `Step 3: … (#N)` s hlášením modelu
+     v těle; pushne se hned a krok se v popisu pull requestu odškrtne,
+   - po posledním kroku se draft přepne na hotový pull request. Když plán nedoběhl, zůstane
+     draft a v popisu je, kde skončil.
 4. **Review:** komentáře, review a poznámky k řádkům v tom pull requestu se zapracují stejným
-   způsobem a pushnou jako další commit.
+   způsobem – nový plán, commit a push po každém kroku, na konci komentář s výsledkem.
 
 Jak to drží pohromadě:
 

@@ -2862,6 +2862,7 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
         if (a->tp->steps[i].status == STEP_BLOCKED) a->tp->steps[i].status = STEP_ACTIVE;
     a->pause_why[0] = 0;
     a->perm.no_ask = !a->cfg->plan_ask; /* autonomous: outside the workspace = refused */
+    if (a->plan_hook && tplan_is_open(a->tp)) a->plan_hook(a->hook_ctx, a->tp, NULL);
     while (a->tp && tplan_is_open(a->tp)) {
         step_t *cur = tplan_current(a->tp);
         if (tc_interrupted) {
@@ -2878,6 +2879,8 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
             agent_plan_changed(a);
             agent_update_tools(a);
         }
+        if (a->plan_hook && a->tp && (cur->status == STEP_DONE || cur->status == STEP_SKIPPED))
+            a->plan_hook(a->hook_ctx, a->tp, cur);
         user = NULL;
         clear = !keep;
         if (rc != EX_OK) break;
