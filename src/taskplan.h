@@ -65,6 +65,7 @@ typedef struct {
     char covers[128];/* requirement ids, "R1,R2" */
     char *check;     /* command tinycode runs to check the step (exit 0 = pass), or NULL */
     char *ask;       /* question the user answers after the step (manual check), or NULL */
+    char base[48];   /* git commit of the work tree when the step started, or "" */
 } step_t;
 
 typedef struct {
@@ -178,6 +179,11 @@ int tplan_selftest_early(const tplan_t *tp, const step_t *s, const char *output,
 
 /* Phase (or iteration stage) definition of a step; NULL if unknown. */
 const phase_t *tplan_step_phase(const tplan_t *tp, const step_t *s);
+/* Remember the git state a fresh step starts from (nothing outside a git work tree). */
+void tplan_mark_base(tplan_t *tp, int step_id);
+/* A code review step whose changes git can show: the diff since the iteration (or the plan)
+   started goes into the step's text and the files need not be read whole. */
+int tplan_review_has_diff(const tplan_t *tp, const step_t *s);
 
 /* Path of the document a phase writes ("" if none): plans/<plan>.<doc>.md */
 void tplan_doc_path(const tplan_t *tp, const phase_t *ph, char *out, size_t outlen);

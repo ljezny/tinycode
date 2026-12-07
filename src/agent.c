@@ -1089,10 +1089,10 @@ static void set_output_limit(agent_t *a)
     if (lim < 6000) lim = 6000;
     tool_set_output_limit((size_t)lim);
     tool_set_context(p->context_limit);
-    {   /* a code review reads the changed files whole, not as outlines */
+    {   /* a code review without a diff reads the changed files whole, not as outlines */
         step_t *cur = a->tp && tplan_is_open(a->tp) && !a->plan_mode ? tplan_current(a->tp) : NULL;
         const phase_t *ph = cur ? tplan_step_phase(a->tp, cur) : NULL;
-        tool_set_outline(!(ph && ph->readcode));
+        tool_set_outline(!(ph && ph->readcode) || tplan_review_has_diff(a->tp, cur));
     }
 }
 
@@ -2125,6 +2125,10 @@ static int user_decides(agent_t *a, const step_t *s, const char *why)
 static int step_work(agent_t *a, const step_t *s, int *choice)
 {
     *choice = 0;
+    if (!(s->log && *s->log) && !s->base[0]) { /* what the review compares with later */
+        tplan_mark_base(a->tp, s->id);
+        if (s->base[0]) tplan_save(a->tp);
+    }
     for (;;) {
         char why[120];
         int rc, c;

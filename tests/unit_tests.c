@@ -1866,6 +1866,42 @@ static void test_sdlc(void)
     tplan_render_prompt(tp, &b);
     CHECK(strstr(b.p, "Files changed in this iteration (read every one of them): calc.c Makefile test.sh") != NULL);
     CHECK(strstr(b.p, "Stage: Code review") != NULL);
+    {   /* in a git work tree the review gets the diff since the iteration started, also
+           what the steps committed meanwhile, and the files need not be read whole */
+        char gd[] = "/tmp/tc_review_XXXXXX", old[1024], sha[64] = "";
+        FILE *f;
+        CHECK(getcwd(old, sizeof old) != NULL);
+        CHECK(mkdtemp(gd) != NULL);
+        CHECK(chdir(gd) == 0);
+        CHECK(tc_write_file("calc.c", "int add(int a, int b)\n{\n    return a - b;\n}\n", 43) == 0);
+        CHECK(system("git init -q . && git add calc.c && git -c user.name=t -c user.email=t@t "
+                     "commit -q -m base") == 0);
+        tplan_mark_base(tp, tp->steps[3].id);
+        CHECK(tp->steps[3].base[0] == 0); /* the step has a journal: not one that starts now */
+        f = popen("git rev-parse HEAD", "r");
+        CHECK(f && fgets(sha, sizeof sha, f) != NULL);
+        if (f) pclose(f);
+        sha[strcspn(sha, "\n")] = 0;
+        tc_strlcpy(tp->steps[3].base, sha, sizeof tp->steps[3].base);
+        CHECK(tc_write_file("calc.c", "int add(int a, int b)\n{\n    return a + b;\n}\n", 43) == 0);
+        CHECK(system("git -c user.name=t -c user.email=t@t commit -q -a -m 'Step 4'") == 0);
+        CHECK(tc_write_file("Makefile", "all:\n\tcc calc.c\n", 16) == 0); /* not tracked */
+        CHECK(tplan_review_has_diff(tp, &tp->steps[6]));
+        buf_reset(&b);
+        tplan_render_prompt(tp, &b);
+        CHECK(strstr(b.p, "git diff since it started") != NULL);
+        CHECK(strstr(b.p, "-    return a - b;\n+    return a + b;") != NULL);
+        CHECK(strstr(b.p, "+\tcc calc.c") != NULL);
+        CHECK(strstr(b.p, "read every one of them") == NULL);
+        CHECK(tplan_update(tp, 7, "done", "looks fine", err, sizeof err) == 0); /* no reads asked */
+        CHECK(tplan_update(tp, 7, "in_progress", NULL, err, sizeof err) == 0);
+        tp->steps[3].base[0] = 0;
+        CHECK(!tplan_review_has_diff(tp, &tp->steps[6]));
+        CHECK(chdir(old) == 0);
+        CHECK(system("rm -rf /tmp/tc_review_??????") == 0);
+        buf_reset(&b);
+        tplan_render_prompt(tp, &b);
+    }
     CHECK(strstr(b.p, "R1: add (acceptance: ./c 2 + 3 prints 5)") != NULL);
     buf_free(&b);
     tplan_log(tp, "read calc.c");

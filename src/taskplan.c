@@ -3,6 +3,7 @@
 #include "compat.h"
 #include "ui.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -1351,6 +1352,7 @@ json_value *tplan_to_json(const tplan_t *tp)
         if (s->log && *s->log) json_set(o, "log", json_string(s->log));
         if (s->iter) json_set(o, "iter", json_number(s->iter));
         if (s->stage[0]) json_set(o, "stage", json_string(s->stage));
+        if (s->base[0]) json_set(o, "base", json_string(s->base));
         if (s->covers[0]) json_set(o, "covers", json_string(s->covers));
         if (s->check && *s->check) json_set(o, "check", json_string(s->check));
         if (s->ask && *s->ask) json_set(o, "user_check", json_string(s->ask));
@@ -1457,6 +1459,7 @@ tplan_t *tplan_from_json(const json_value *j, char *err, size_t errlen)
         if (json_get_str(s, "log", NULL)) st->log = xstrdup(json_get_str(s, "log", ""));
         st->iter = (int)json_get_num(s, "iter", 0);
         tc_strlcpy(st->stage, json_get_str(s, "stage", ""), sizeof st->stage);
+        tc_strlcpy(st->base, json_get_str(s, "base", ""), sizeof st->base);
         tc_strlcpy(st->covers, json_get_str(s, "covers", ""), sizeof st->covers);
         if (*json_get_str(s, "check", "")) st->check = xstrdup(json_get_str(s, "check", ""));
         if (*json_get_str(s, "user_check", ""))
@@ -1881,6 +1884,145 @@ done:
     return rc;
 }
 
+/* ---- code review from git: what changed since the iteration started ---- */
+
+#define REVIEW_DIFF_MAX 24000 /* bytes of diff in a step's text, about 6k tokens */
+
+/* Output of a shell command (stderr dropped); 0 when it exited 0. */
+static int sh_out(const char *cmd, buf_t *out)
+{
+    char line[4096];
+    size_t n;
+    int st;
+    FILE *f;
+    buf_t c;
+    buf_init(&c);
+    buf_printf(&c, "%s 2>/dev/null", cmd);
+    f = popen(buf_str(&c), "r");
+    buf_free(&c);
+    if (!f) return -1;
+    while ((n = fread(line, 1, sizeof line, f)) > 0)
+        if (out) buf_append(out, line, n);
+    st = pclose(f);
+    return st == 0 ? 0 : -1;
+}
+
+static void sh_quote(buf_t *b, const char *s)
+{
+    buf_putc(b, '\'');
+    for (; *s; s++) {
+        if (*s == '\'') buf_puts(b, "'\\''");
+        else buf_putc(b, *s);
+    }
+    buf_putc(b, '\'');
+}
+
+static int is_sha(const char *s)
+{
+    size_t n = 0;
+    for (; s[n]; n++)
+        if (!isxdigit((unsigned char)s[n])) return 0;
+    return n >= 7 && n < 48;
+}
+
+void tplan_mark_base(tplan_t *tp, int step_id)
+{
+    step_t *s = NULL;
+    buf_t out;
+    int i;
+    for (i = 0; i < tp->n; i++)
+        if (tp->steps[i].id == step_id) s = &tp->steps[i];
+    if (!s || s->base[0] || (s->log && *s->log)) return; /* only a step that starts now */
+    buf_init(&out);
+    /* the work tree as it is, uncommitted changes included; nothing is touched */
+    if (sh_out("git stash create", &out) != 0 || !out.len) {
+        buf_reset(&out);
+        if (sh_out("git rev-parse HEAD", &out) != 0) out.len = 0;
+    }
+    while (out.len && (out.p[out.len - 1] == '\n' || out.p[out.len - 1] == '\r'))
+        out.p[--out.len] = 0;
+    if (out.len && is_sha(out.p)) tc_strlcpy(s->base, out.p, sizeof s->base);
+    buf_free(&out);
+}
+
+/* The commit a review of step s compares with: where its iteration (or the plan) started. */
+static const char *review_base(const tplan_t *tp, const step_t *s)
+{
+    int i;
+    for (i = 0; i < tp->n; i++) {
+        const step_t *t = &tp->steps[i];
+        if (s->iter && t->iter != s->iter) continue;
+        if (t == s) break;
+        if (t->status == STEP_SKIPPED) continue;
+        return t->base[0] && is_sha(t->base) ? t->base : NULL; /* its first step decides */
+    }
+    return NULL;
+}
+
+static void iteration_files(const tplan_t *tp, int iter, char files[][256], int *n, int max);
+
+/* The diff of the files changed, appended to out; 0 when git gave one. */
+static int review_diff(const tplan_t *tp, const step_t *s, buf_t *out, size_t cap)
+{
+    const char *base = review_base(tp, s);
+    char files[32][256];
+    int nf, k, got = 0;
+    buf_t cmd, d;
+    if (!base) return -1;
+    iteration_files(tp, s->iter ? s->iter : -1, files, &nf, 32);
+    if (!nf) return -1;
+    buf_init(&cmd);
+    buf_init(&d);
+    buf_printf(&cmd, "git diff --no-color %s --", base);
+    for (k = 0; k < nf; k++) {
+        buf_putc(&cmd, ' ');
+        sh_quote(&cmd, files[k]);
+    }
+    if (sh_out(buf_str(&cmd), &d) != 0) {
+        buf_free(&cmd);
+        buf_free(&d);
+        return -1;
+    }
+    for (k = 0; k < nf; k++) { /* a new file git does not track yet */
+        buf_reset(&cmd);
+        buf_puts(&cmd, "git ls-files --error-unmatch -- ");
+        sh_quote(&cmd, files[k]);
+        if (!tc_file_exists(files[k]) || sh_out(buf_str(&cmd), NULL) == 0) continue;
+        buf_reset(&cmd);
+        buf_puts(&cmd, "git diff --no-color --no-index -- /dev/null ");
+        sh_quote(&cmd, files[k]);
+        sh_out(buf_str(&cmd), &d); /* exits 1: there is a difference */
+    }
+    buf_free(&cmd);
+    if (d.len) {
+        got = 1;
+        if (d.len > cap) {
+            size_t cut = cap;
+            while (cut > 0 && d.p[cut - 1] != '\n') cut--;
+            buf_append(out, d.p, cut);
+            buf_printf(out, "[the diff goes on: %lu more bytes are not shown. Read those "
+                            "places with read_file (a definition by name).]\n",
+                       (unsigned long)(d.len - cut));
+        } else {
+            buf_append(out, d.p, d.len);
+            if (d.p[d.len - 1] != '\n') buf_putc(out, '\n');
+        }
+    }
+    buf_free(&d);
+    return got ? 0 : -1;
+}
+
+int tplan_review_has_diff(const tplan_t *tp, const step_t *s)
+{
+    buf_t d;
+    int rc;
+    if (!s) return 0;
+    buf_init(&d);
+    rc = review_diff(tp, s, &d, 64);
+    buf_free(&d);
+    return rc == 0;
+}
+
 /* Files written/edited in the steps of one iteration (from the journal). */
 static void iteration_files(const tplan_t *tp, int iter, char files[][256], int *n, int max)
 {
@@ -1994,7 +2136,7 @@ static int phase_checks(tplan_t *tp, const phase_t *ph, const char *plog, char *
                  "build and the test suite.", ph->title);
         return -1;
     }
-    if (ph->readcode) {
+    if (ph->readcode && !tplan_review_has_diff(tp, tplan_current((tplan_t *)tp))) {
         char files[32][256];
         int nf, i;
         buf_t missing;
@@ -2102,7 +2244,7 @@ static int done_check(tplan_t *tp, const step_t *s, char *err, size_t errlen)
                  "with bash (exit 0) before marking the step done.", s->id, s->title);
         return -1;
     }
-    if (tp->stages[si].readcode) {
+    if (tp->stages[si].readcode && !tplan_review_has_diff(tp, s)) {
         char files[32][256], line[300];
         int nf, i;
         buf_t missing;
@@ -2834,7 +2976,14 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
                 char files[32][256];
                 int nf, k;
                 iteration_files(tp, cur->iter, files, &nf, 32);
-                if (nf) {
+                if (nf && tplan_review_has_diff(tp, cur)) {
+                    buf_puts(out, "What this iteration changed (git diff since it started) - "
+                                  "this is what you review. Do not read the files whole: where "
+                                  "the diff does not show enough, read that definition by name "
+                                  "(read_file with symbol).\n```diff\n");
+                    review_diff(tp, cur, out, REVIEW_DIFF_MAX);
+                    buf_puts(out, "```\n");
+                } else if (nf) {
                     buf_puts(out, "Files changed in this iteration (read every one of them):");
                     for (k = 0; k < nf; k++) buf_printf(out, " %s", files[k]);
                     buf_puts(out, "\n");
@@ -2870,7 +3019,14 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
                     char files[32][256];
                     int nf, k;
                     iteration_files(tp, -1, files, &nf, 32);
-                    if (nf) {
+                    if (nf && tplan_review_has_diff(tp, cur)) {
+                        buf_puts(out, "What this plan changed (git diff since it started) - this "
+                                      "is what you review. Do not read the files whole: where "
+                                      "the diff does not show enough, read that definition by "
+                                      "name (read_file with symbol).\n```diff\n");
+                        review_diff(tp, cur, out, REVIEW_DIFF_MAX);
+                        buf_puts(out, "```\n");
+                    } else if (nf) {
                         buf_puts(out, "Files changed in this plan (read every one of them):");
                         for (k = 0; k < nf; k++) buf_printf(out, " %s", files[k]);
                         buf_puts(out, "\n");

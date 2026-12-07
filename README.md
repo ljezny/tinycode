@@ -279,6 +279,13 @@ souboru vrátí nejvýš tolik řádků, kolik smí mít soubor vrácený celý 
 když je potřeba. Od poloviny zaplněného kontextu dostane model s výsledkem čtení
 připomínku, kolik zbývá do kompakce (jednou na odpověď).
 
+**Code review z git diffu:** v gitu si tinycode na začátku každého kroku zapamatuje stav
+pracovního stromu (commit, nebo `git stash create`, když jsou v něm necommitnuté změny; nic
+se tím nemění). Krok Code review pak dostane rovnou diff souborů změněných v iteraci od
+jejího začátku - i toho, co kroky mezitím commitly, a nových souborů, které git ještě
+nesleduje (nejvýš asi 6k tokenů). Soubory se nečtou celé; okolí změny si model přečte jako
+definici podle jména. Mimo git se změněné soubory čtou celé jako dřív.
+
 **Výsledky nástrojů podle kontextu:** velikost toho, co nástroje vracejí, se řídí
 `context_limit`. Jeden výsledek zabere nejvýš asi 10 % kontextu, `read_file` bez `limit` vrátí
 při 32k kontextu 256 řádků (při 200k 1562, nejvýš 2000) a na konci řekne, kolik řádků zbývá,
