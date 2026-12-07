@@ -419,7 +419,7 @@ static pid_t keep_awake(pid_t pid)
    goes on with the plan a stopped run left in the plans directory). The answer / what the
    plan did comes back in result. */
 static int job(gh_t *g, int kind, const char *wt, const char *plans, const char *text,
-               hook_t *hook, buf_t *result)
+               const char *type, hook_t *hook, buf_t *result)
 {
     char rpath[1200];
     pid_t pid, awake;
@@ -468,7 +468,7 @@ static int job(gh_t *g, int kind, const char *wt, const char *plans, const char 
                 a.plan_task = xstrdup(text);
                 agent_set_plan_mode(&a, 1);
                 a.plan_path[0] = 0;
-                a.plan_type[0] = 0;
+                tc_strlcpy(a.plan_type, type, sizeof a.plan_type); /* "" = the model says */
                 agent_user_turn(&a, text);
             }
             code = plan_checklist(a.tp, &out);
@@ -581,7 +581,7 @@ static void do_analyse(gh_t *g, const json_value *is, const char *seen)
              "Your last message is posted to the issue as a comment exactly as you write it, "
              "so write that comment (Markdown) and nothing else.\n\n");
     issue_text(g, is, &text);
-    st = job(g, JOB_ANALYSE, wt, "", buf_str(&text), NULL, &res);
+    st = job(g, JOB_ANALYSE, wt, "", buf_str(&text), "", NULL, &res);
     if (st == ST_OK) {
         buf_printf(&c, "%s\n\n---\n*Comment to refine this analysis, or write `/implement` and "
                        "tinycode makes the change and opens a pull request.*", buf_str(&res));
@@ -612,10 +612,33 @@ static int plans_dir(gh_t *g, int issue, const char *kind, const char *seen, cha
     return 0;
 }
 
+/* "/implement feature ...": the kind of plan named after the command of the newest such
+   comment ("" when none is named - the model says then). */
+static const char *implement_type(gh_t *g, const json_value *is)
+{
+    const json_value *c;
+    const char *type = "";
+    for (c = json_get(is, "comments") ? json_get(is, "comments")->u.kids.head : NULL; c;
+         c = c->next) {
+        const char *b = json_get_str(c, "body", ""), *t;
+        char w[32];
+        size_t n = 0;
+        if (marked(b) || strcmp(login_of(c, "author"), g->me) != 0) continue;
+        while (*b == ' ' || *b == '\n' || *b == '\r') b++;
+        if (strncmp(b, "/implement", 10) != 0) continue;
+        for (b += 10; *b == ' '; b++) {}
+        while (b[n] && !strchr(" \r\n", b[n]) && n + 1 < sizeof w) { w[n] = b[n]; n++; }
+        w[n] = 0;
+        t = n ? tplan_type_name(w) : NULL;
+        type = t ? t : "";
+    }
+    return type;
+}
+
 static void do_implement(gh_t *g, const json_value *is, const char *seen)
 {
     int num = (int)json_get_num(is, "number", 0), st, ahead, rc = 0;
-    const char *title = json_get_str(is, "title", "");
+    const char *title = json_get_str(is, "title", ""), *type = implement_type(g, is);
     char wt[1100], plans[1200], br[64], ref[200], bpath[1200];
     buf_t text, res, c, out;
     hook_t hook;
@@ -630,7 +653,9 @@ static void do_implement(gh_t *g, const json_value *is, const char *seen)
     buf_init(&c);
     buf_init(&out);
     issue_text(g, is, &text);
-    buf_puts(&text, "\nMake the change this issue asks for, in this working copy. tinycode "
+    buf_puts(&text, "\nMake the change this issue asks for, in this working copy. What it asks "
+                    "for is what the discussion arrived at - the latest analysis and the "
+                    "author's comments count, not the title of the issue. tinycode "
                     "commits the result and opens the pull request itself: do not run git "
                     "commit, git push or gh.");
     hook.g = g;
@@ -638,7 +663,7 @@ static void do_implement(gh_t *g, const json_value *is, const char *seen)
     hook.owns_pr = 1;
     hook.title = title;
     hook.wt = wt;
-    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), &hook, &res);
+    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), type, &hook, &res);
     if (st == ST_INTR) goto out;
 
     /* what the steps left uncommitted, then the pull request gets its final state */
@@ -764,6 +789,7 @@ static void do_revise(gh_t *g, const json_value *pr, int issue, const char *feed
 {
     int num = (int)json_get_num(pr, "number", 0), st, news;
     char wt[1100], plans[1200], br[64], ref[200], nstr[16], start[64];
+    const char *type;
     buf_t text, res, c, out;
     json_value *is;
     hook_t hook;
@@ -801,11 +827,12 @@ static void do_revise(gh_t *g, const json_value *pr, int issue, const char *feed
     hook.owns_pr = 0;
     hook.title = "";
     hook.wt = wt;
+    type = "";
     buf_reset(&out); /* where the branch is now: the steps push their commits themselves */
     run(wt, &out, "git", "rev-parse", "HEAD", NULL);
     trim(&out);
     tc_strlcpy(start, buf_str(&out), sizeof start);
-    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), &hook, &res);
+    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), type, &hook, &res);
     if (st == ST_INTR) goto out;
 
     buf_printf(&c, "Changes after the review of #%d", num);

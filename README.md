@@ -558,6 +558,8 @@ ani veřejnou adresu ne, na GitHub se jen ptá (každých `github_poll` sekund, 
    `github_label`). tinycode issue analyzuje – jen čte kód – a rozbor napíše jako komentář.
 2. **Odpovíš komentářem** – rozbor se udělá znovu s celou diskuzí. Komentář začínající
    **`/implement`** spustí práci (jde napsat i hned do nového issue, pak se rozbor přeskočí).
+   Za příkaz jde napsat druh plánu jako u `/plan` (`/implement feature`, `/implement bug` …);
+   bez něj ho vybere model podle toho, k čemu diskuze došla.
 3. **Implementace:** z issue a diskuze se udělá plán (`/plan`, druh práce vybere model) a
    provede se bez schvalování. Průběh plánu je vidět v gitu:
    - plán sám je první (prázdný) commit `Plan: … (#N)` na větvi `tinycode/issue-N`; hned se
