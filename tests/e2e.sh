@@ -254,6 +254,20 @@ check "idbase: requirements numbered after the old ones" has "$T/log/req_2.json"
 check "idbase: ...and on" has "$T/log/req_2.json" 'R6: subtracts'
 check "idbase: no R1 for the new plan" hasnt "$T/log/req_2.json" 'R1: adds'
 
+# 4b4. half of the context used: a read comes back with a reminder, once per response
+setup ctxnote
+echo one > "$T/work/a.txt"; echo two > "$T/work/b.txt"
+resp_tool "$S/resp_1" t1 read_file '{"path":"a.txt"}'
+resp_tool "$S/resp_2" t2 read_file '{"path":"b.txt"}'
+sed 's/"input_tokens":100/"input_tokens":20000/' "$S/resp_2" > "$S/resp_2.new" && mv "$S/resp_2.new" "$S/resp_2"
+resp_text "$S/resp_3" "Read both."
+start_mock "mock.context_limit = 32768"
+run_tc --mode auto -p "go"
+stop_mock
+check "ctxnote: no reminder while there is room" hasnt "$T/log/req_2.json" 'tokens left before it is compacted'
+check "ctxnote: reminder with the read" has "$T/log/req_3.json" '% full, about'
+check "ctxnote: says to act" has "$T/log/req_3.json" 'read only what you still need, then act'
+
 # 4c. a long source file is read as an outline, one definition by name
 setup outline
 { printf 'final class Player {\n    func load() {\n        work()\n    }\n'
@@ -266,7 +280,7 @@ start_mock "mock.context_limit = 32768"
 run_tc --mode auto -p "go"
 stop_mock
 check "outline: exit 0" [ "$RC" = 0 ]
-check "outline: definitions listed" has "$T/log/req_2.json" 'Definitions: Player, load, play'
+check "outline: definitions listed with their lines" has "$T/log/req_2.json" 'load 2-4, play 205-207'
 check "outline: the rest is not sent" hasnt "$T/log/req_2.json" 'filler 150'
 check "outline: says what was not seen" has "$T/log/req_2.json" 'You have NOT seen lines 41-208'
 check "outline: definition by name" has "$T/log/req_3.json" 'sound()'

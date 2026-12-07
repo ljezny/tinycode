@@ -1022,6 +1022,21 @@ static json_value *run_tool(agent_t *a, const json_value *use)
     if (a->tp && !a->plan_mode) journal_tool(a, name, input, rc, buf_str(&out));
     tool_truncate(&out, tool_result_limit());
     {
+        /* a reminder with what was read, once per response, when half of the context is
+           used: reading on is what fills it, and a compaction costs minutes */
+        profile_t *p = config_active(a->cfg);
+        if (rc == 0 && t->readonly && !t->network && p->context_limit > 0 &&
+            a->last_context * 2 >= p->context_limit && a->note_turn != a->turns + 1) {
+            long long left = (long long)p->context_limit * a->cfg->compact_at / 100 -
+                             a->last_context;
+            a->note_turn = a->turns + 1;
+            buf_printf(&out, "\n[context %d%% full, about %lldk tokens left before it is "
+                             "compacted - read only what you still need, then act]",
+                       (int)(a->last_context * 100 / p->context_limit),
+                       left > 0 ? left / 1000 : 0);
+        }
+    }
+    {
         size_t clean_len;
         char *clean = utf8_sanitize(buf_str(&out), out.len, &clean_len);
         ui_tool_result(clean, rc != 0);

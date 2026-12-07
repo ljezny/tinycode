@@ -63,6 +63,7 @@ typedef struct {
     int st_lost;              /* server recomputed a stable prompt (cache lost) */
     int last_lost;
     long long last_in;
+    int note_turn;            /* request after which the context reminder was last given */
     int unattended;           /* nobody to ask (tinycode --github): a plan is approved as made */
     char only_groups[32];     /* tool groups offered at all ("" = every group) */
     /* called while a plan runs: with step = NULL when it starts, then after every step

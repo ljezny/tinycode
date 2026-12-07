@@ -271,6 +271,14 @@ tinycode k němu přiloží místa, na kterých model naposledy pracoval (posled
 a čtení, nejvýš 5 míst a asi 10 % kontextu), tak jak jsou teď na disku. Model je nemusí
 číst znovu.
 
+**Čtení po malých kusech:** dlouhý zdrojový soubor se vrací jako osnova: začátek a seznam
+definic s řádky, které zabírají (`load 8-13, SelfTestView 593-972 (380 lines - read it in
+parts)`), takže model vidí, co je velké, dřív než si o to řekne. Jedno čtení dlouhého
+souboru vrátí nejvýš tolik řádků, kolik smí mít soubor vrácený celý (kontext / 384, 120 až
+600) - platí pro rozsah i pro definici podle jména; zbytek se čte dalším voláním, jen
+když je potřeba. Od poloviny zaplněného kontextu dostane model s výsledkem čtení
+připomínku, kolik zbývá do kompakce (jednou na odpověď).
+
 **Výsledky nástrojů podle kontextu:** velikost toho, co nástroje vracejí, se řídí
 `context_limit`. Jeden výsledek zabere nejvýš asi 10 % kontextu, `read_file` bez `limit` vrátí
 při 32k kontextu 256 řádků (při 200k 1562, nejvýš 2000) a na konci řekne, kolik řádků zbývá,

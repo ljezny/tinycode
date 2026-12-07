@@ -168,6 +168,14 @@ int tool_read_file(const json_value *in, buf_t *out)
         number_lines(data, len, offset, 80, out); /* a part, not the rest of a long file */
         if (out->len && out->p[out->len - 1] == ')')
             buf_puts(out, " - or read a definition by name with symbol");
+    } else if (tool_outline_lines() > 0 && repomap_is_source(p) &&
+               count_lines(data, len) > tool_outline_lines() && limit > tool_outline_lines()) {
+        /* a range asked for is a part too: no more than a file that is returned whole */
+        number_lines(data, len, offset, tool_outline_lines(), out);
+        if (out->len && out->p[out->len - 1] == ')')
+            buf_printf(out, " - one read returns at most %ld lines of a long file: read on "
+                            "only if you need it, or a definition by name with symbol",
+                       tool_outline_lines());
     } else {
         number_lines(data, len, offset, limit, out);
     }
@@ -455,8 +463,21 @@ static int read_one_symbol(const char *p, const char *sym, const char *data, siz
             if (l < le && (*l == '/' || *l == '*' || *l == '#' || *l == '@')) from--;
             else break;
         }
-        buf_printf(out, "[%s, definition %s: lines %ld-%ld of %ld]\n", p, sym, from, to, total);
-        show_lines(data, len, from, to, out);
+        {
+            long cap = tool_outline_lines();
+            if (cap > 0 && to - from + 1 > cap) { /* one read stays small: a part of it */
+                buf_printf(out, "[%s, definition %s: lines %ld-%ld of %ld - %ld lines, too "
+                                "long for one read. Its first %ld lines:]\n", p, sym, from, to,
+                           total, to - from + 1, cap);
+                show_lines(data, len, from, from + cap - 1, out);
+                buf_printf(out, "(the definition goes on to line %ld: read the part you need "
+                                "with offset/limit, e.g. offset=%ld)\n", to, from + cap);
+            } else {
+                buf_printf(out, "[%s, definition %s: lines %ld-%ld of %ld]\n", p, sym, from, to,
+                           total);
+                show_lines(data, len, from, to, out);
+            }
+        }
         if (nother) {
             buf_printf(out, "(the name is also defined at line%s", nother > 1 ? "s" : "");
             for (i = 0; i < nother; i++) buf_printf(out, "%s %ld", i ? "," : "", others[i]);
@@ -483,9 +504,36 @@ static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
         return 0;
     }
     buf_printf(out, "[%s has %ld lines - too long to return whole. Below: its first %d lines, "
-                    "then the names of its definitions.]\n", p, total, OUTLINE_HEAD);
+                    "then its definitions with the lines they take.]\n", p, total, OUTLINE_HEAD);
     show_lines(data, len, 1, OUTLINE_HEAD, out);
-    buf_printf(out, "...\nDefinitions: %s\n", buf_str(&syms));
+    {   /* "name from-to": the model sees what is large before it asks for it */
+        buf_t wl, list;
+        const char *q;
+        buf_init(&wl);
+        buf_init(&list);
+        repomap_symbols(path_ext(p), data, len, 1, -1, &wl);
+        for (q = buf_str(&wl); q && *q;) {
+            const char *e = strchr(q, ','), *colon;
+            size_t sn = e ? (size_t)(e - q) : strlen(q);
+            colon = memchr(q, ':', sn);
+            if (colon) {
+                long from = atol(colon + 1), to = def_end(data, len, from, total);
+                buf_printf(&list, "%s%.*s %ld-%ld", list.len ? ", " : "", (int)(colon - q), q,
+                           from, to);
+                if (to - from + 1 > max)
+                    buf_printf(&list, " (%ld lines - read it in parts)", to - from + 1);
+            }
+            if (!e) break;
+            q = e + 1;
+            while (*q == ' ') q++;
+        }
+        if (list.len && list.len < 12000)
+            buf_printf(out, "...\nDefinitions (name, lines): %s\n", buf_str(&list));
+        else
+            buf_printf(out, "...\nDefinitions: %s\n", buf_str(&syms));
+        buf_free(&wl);
+        buf_free(&list);
+    }
     {   /* a ready call with real names: the last two definitions, never seen in the head */
         const char *all = buf_str(&syms), *b = all + syms.len, *a;
         char ex[200];

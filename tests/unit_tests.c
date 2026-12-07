@@ -845,11 +845,19 @@ static void test_tools(void)
         CHECK(tool_outline_lines() == 120);
         CHECK(run(tool_read_file, "{\"path\":\"P.swift\"}", &out) == 0);
         CHECK(strstr(out.p, "too long to return whole") != NULL);
-        CHECK(strstr(out.p, "Definitions: Player, load, play") != NULL);
+        CHECK(strstr(out.p, "Definitions (name, lines): Player 4-148 (145 lines - read it in parts), load 8-13, play 145-147") != NULL);
         CHECK(strstr(out.p, "     4\tfinal class Player {") != NULL);
         CHECK(strstr(out.p, "filler 100") == NULL);
         CHECK(strstr(out.p, "You have NOT seen lines 41-148") != NULL);
         CHECK(strstr(out.p, "read_file(path=\"P.swift\", symbol=\"load,play\")") != NULL);
+        /* one read stays small: a long definition and a long range come back as a part */
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"symbol\":\"Player\"}", &out) == 0);
+        CHECK(strstr(out.p, "146 lines, too long for one read. Its first 120 lines") != NULL);
+        CHECK(strstr(out.p, "filler 100") != NULL && strstr(out.p, "filler 125") == NULL);
+        CHECK(strstr(out.p, "goes on to line 148") != NULL);
+        CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"offset\":10,\"limit\":500}", &out) == 0);
+        CHECK(strstr(out.p, "   129\t") != NULL && strstr(out.p, "   130\t") == NULL);
+        CHECK(strstr(out.p, "one read returns at most 120 lines") != NULL);
         CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"symbol\":\"load, play()\"}", &out) == 0);
         CHECK(strstr(out.p, "definition load: lines 7-13") != NULL);
         CHECK(strstr(out.p, "definition play: lines 133-147") != NULL);
