@@ -223,10 +223,10 @@ run_tc --mode auto -p "go"
 stop_mock
 check "thinkkeep: on at the start" has "$T/log/req_1.json" '"thinking":{"type":"enabled"'
 check "thinkkeep: off after a routine tool" has "$T/log/req_2.json" '"thinking":{"type":"disabled"}'
-check "thinkkeep: stays off after an error in a long conversation" has "$T/log/req_3.json" '"thinking":{"type":"disabled"}'
+check "thinkkeep: on again after an error, also in a long conversation" has "$T/log/req_3.json" '"thinking":{"type":"enabled"'
 check "thinkkeep: switch named in the request line" has "$T/err" 'thinking switched'
 
-# 4b2. compaction does not deliberate: it keeps the mode the conversation has (off here)
+# 4b2. compaction does not deliberate
 setup thinkcompact
 resp_tool "$S/resp_1" t1 bash '{"command":"echo hi"}'
 resp_text "$S/resp_2" "Done."
@@ -237,6 +237,20 @@ stop_mock
 check "thinkcompact: off after the tool" has "$T/log/req_2.json" '"thinking":{"type":"disabled"}'
 check "thinkcompact: compaction sent without thinking" has "$T/log/req_3.json" '"thinking":{"type":"disabled"}'
 check "thinkcompact: it is the compaction request" has "$T/log/req_3.json" 'ummar'
+
+# 4b3. a project whose self-test already reports R1-R4: a new plan numbers its
+# requirements after them, so an id never has two meanings
+setup idbase
+printf 'echo "R1 PASS"\necho "R4 PASS"\necho "XR9 PASS"\n' > "$T/work/selftest.sh"
+printf 'It prints R7 PASS.\n' > "$T/work/NOTES.md"
+resp_tool "$S/resp_1" q1 answer '{"title":"Calc","requirements":[{"text":"adds two numbers","acceptance":"./calc 2 + 3 prints 5"},{"text":"subtracts","acceptance":"./calc 5 - 3 prints 2"}]}'
+start_mock
+run_tc -p "/plan feature a calculator"
+stop_mock
+check "idbase: said so" has "$T/err" 'go on from R5'
+check "idbase: requirements numbered after the old ones" has "$T/log/req_2.json" 'R5: adds two numbers'
+check "idbase: ...and on" has "$T/log/req_2.json" 'R6: subtracts'
+check "idbase: no R1 for the new plan" hasnt "$T/log/req_2.json" 'R1: adds'
 
 # 4c. a long source file is read as an outline, one definition by name
 setup outline
@@ -1183,7 +1197,7 @@ check "sdlc: self-test command kept" has "$T/work/plans/calc.json" '"selftest":"
 check "sdlc: self-test shown to later steps" has "$T/log/req_24.json" 'Self-test of the product: `sh selftest.sh`'
 check "sdlc: docs listed in journal" has "$T/log/req_18.json" 'Document (Analysis of the current state): plans/calc.analysis.md'
 check "sdlc: build run by tinycode, no model call" has "$T/work/plans/calc.json" '"note":"tinycode ran `true`: exit 0"'
-check "sdlc: test command announced" has "$T/log/req_21.json" 'tinycode itself runs `test -f calc.c`'
+check "sdlc: test command announced" has "$T/log/req_21.json" 'tinycode runs `test -f calc.c` as well'
 check "sdlc: test command run" has "$T/work/plans/calc.json" 'ran `test -f calc.c` -> exit 0'
 check "sdlc: self-test announced in the test step" has "$T/log/req_21.json" 'it must print PASS for R1'
 check "sdlc: review refers to design" has "$T/log/req_24.json" 'Check the code against the design in plans/calc.design.md'

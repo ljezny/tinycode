@@ -2892,7 +2892,11 @@ void tplan_render_status(tplan_t *tp, buf_t *out)
         if (tplan_selftest_stage(tp, cur)) selftest_stage_brief(tp, cur, out);
         if (*cur->detail) buf_printf(out, "Details: %s\n", cur->detail);
         buf_printf(out, "Done when: %s\n", cur->done_when);
-        if (cur->check && *cur->check)
+        if (cur->check && *cur->check && tplan_selftest_stage(tp, cur))
+            buf_printf(out, "Check: when you finish, tinycode runs `%s` as well - it must exit "
+                            "0. That is on top of the self-test above, not instead of it.\n",
+                       cur->check);
+        else if (cur->check && *cur->check)
             buf_printf(out, "Check: when you finish, tinycode itself runs `%s` - it must exit 0. "
                             "You do not have to prove it again.\n", cur->check);
         if (cur->ask && *cur->ask)

@@ -1040,7 +1040,6 @@ static void detect_context(agent_t *a, int loaded_retry);
 /* think = auto: think where it pays off (start of a turn, a new plan step, planning,
    analysis/design/review/verification, after a tool error); routine tool rounds run
    without thinking. Not for Anthropic (thinking there needs signed blocks kept). */
-#define THINK_SWITCH_MAX 8000 /* tokens of context up to which the mode may change */
 static int think_mode(agent_t *a, int turn, int stuck);
 int agent_think_first(agent_t *a) { return think_mode(a, 0, 0); }
 
@@ -1062,13 +1061,6 @@ static int think_mode(agent_t *a, int turn, int stuck)
         if (turn == 0 || a->plan_mode || a->tool_err || new_step) want = LLM_THINK_ON;
         if (ph && (ph->doc[0] || ph->readcode || ph->review || ph->verify))
             want = LLM_THINK_ON;
-        /* The switch is a part of the prompt the server renders, and not at its end: a
-           request with the other mode finds nothing to reuse and the whole context is
-           computed again. That is cheap while the conversation is short and costs
-           minutes later, so a long conversation keeps the mode it has. */
-        if (a->think_last && want != a->think_last && a->last_context > THINK_SWITCH_MAX &&
-            !new_step && turn != 0)
-            return a->think_last;
         return a->think_last = want;
     }
 }
@@ -3080,15 +3072,13 @@ int agent_compact(agent_t *a, const char *instructions)
     req.messages = msgs;
     req.tail_note = status;
     {
-        /* Summarising needs no deliberation. The mode is still the one the conversation
-           has when there is one (think = auto): the other mode could cost the prompt
-           cache, and at this size that is far more than the thinking saves. */
+        /* Summarising needs no deliberation: with think = auto it is off. */
         const char *th = p->think;
         if (strstr(p->base_url, "anthropic.com") || !th[0] || !strcmp(th, "model"))
             req.think = LLM_THINK_DEFAULT;
         else if (!strcmp(th, "on")) req.think = LLM_THINK_ON;
         else if (!strcmp(th, "off")) req.think = LLM_THINK_OFF;
-        else req.think = a->think_last ? a->think_last : LLM_THINK_OFF;
+        else req.think = LLM_THINK_OFF;
     }
     ui_info("[compacting conversation...]");
     {

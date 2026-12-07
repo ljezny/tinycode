@@ -11,10 +11,13 @@
 #include "ui.h"
 #include "tools/tools.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define PQ_TRIES 5
@@ -423,6 +426,62 @@ static int check_reqs(pq_t *q, json_value *ans, buf_t *err)
     return err->len ? -1 : 0;
 }
 
+/* The highest n of a line "Rn PASS" the project already prints. A project that was made
+   with plans has a self-test with the requirements of those plans; a new plan that numbered
+   its own from R1 again would have two meanings for every id, and the old lines would pass
+   for requirements nobody has written yet. So the new ones go on after the old. */
+static void scan_ids(const char *dir, int depth, int *files, int *max)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    if (!d) return;
+    while ((e = readdir(d)) != NULL && *files < 4000) {
+        char p[1200];
+        struct stat st;
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "node_modules") ||
+            !strcmp(e->d_name, "build") || !strcmp(e->d_name, "plans") ||
+            !strcmp(e->d_name, "vendor") || !strcmp(e->d_name, "DerivedData"))
+            continue;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (lstat(p, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 6) scan_ids(p, depth + 1, files, max);
+        } else if (S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < 2000000) {
+            size_t len = 0, nl = strlen(e->d_name);
+            char *t, *s;
+            if (nl > 3 && !strcmp(e->d_name + nl - 3, ".md")) continue; /* texts about it */
+            t = tc_read_file(p, &len);
+            (*files)++;
+            if (!t) continue;
+            if (memchr(t, 0, len < 4096 ? len : 4096)) { /* not text */
+                free(t);
+                continue;
+            }
+            for (s = t; (s = strstr(s, " PASS")) != NULL; s++) {
+                const char *b = s;
+                int n = 0, mul = 1;
+                while (b > t && b[-1] >= '0' && b[-1] <= '9' && mul <= 100) {
+                    n += (b[-1] - '0') * mul;
+                    mul *= 10;
+                    b--;
+                }
+                if (b < s && b > t && b[-1] == 'R' &&
+                    (b - 1 == t || !isalnum((unsigned char)b[-2])) && n > *max && n < 500)
+                    *max = n;
+            }
+            free(t);
+        }
+    }
+    closedir(d);
+}
+
+static int used_ids(void)
+{
+    int files = 0, max = 0;
+    scan_ids(".", 0, &files, &max);
+    return max;
+}
+
 /* What is wanted: the bug (symptom, expected behaviour, how it is triggered) or the
    requirements. Fills in[title, requirements, brief]. */
 static int form_brief(pq_t *q, json_value *in)
@@ -494,7 +553,9 @@ static int form_brief(pq_t *q, json_value *in)
         } else {
             json_value *reqs = json_array();
             const json_value *x;
-            int i = 0;
+            int i = !strcmp(idp, "R") ? used_ids() : 0;
+            if (i) ui_info("  [the project's self-test uses R1-R%d already: the new "
+                           "requirements go on from R%d]", i, i + 1);
             buf_puts(&q->decided, "Requirements:\n");
             for (x = json_get(ans, "requirements")->u.kids.head; x; x = x->next) {
                 json_value *r = json_object();
