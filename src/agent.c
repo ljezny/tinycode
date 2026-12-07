@@ -3079,6 +3079,17 @@ int agent_compact(agent_t *a, const char *instructions)
     req.tools = a->tools;
     req.messages = msgs;
     req.tail_note = status;
+    {
+        /* Summarising needs no deliberation. The mode is still the one the conversation
+           has when there is one (think = auto): the other mode could cost the prompt
+           cache, and at this size that is far more than the thinking saves. */
+        const char *th = p->think;
+        if (strstr(p->base_url, "anthropic.com") || !th[0] || !strcmp(th, "model"))
+            req.think = LLM_THINK_DEFAULT;
+        else if (!strcmp(th, "on")) req.think = LLM_THINK_ON;
+        else if (!strcmp(th, "off")) req.think = LLM_THINK_OFF;
+        else req.think = a->think_last ? a->think_last : LLM_THINK_OFF;
+    }
     ui_info("[compacting conversation...]");
     {
         llm_cb quiet = {NULL, NULL, NULL, cb_notice};

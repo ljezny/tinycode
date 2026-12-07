@@ -40,6 +40,7 @@ typedef struct {
     const char *head;            /* start of every question instead of the request */
     const char *groups;          /* tool groups the lookups may use */
     int web;                     /* ...network tools too */
+    int room_pct;                /* lookups also end when the context is this full (0 = no such limit) */
     int rc;                      /* why pq_ask gave up */
 } pq_t;
 
@@ -265,6 +266,12 @@ static json_value *pq_ask(pq_t *q, const char *label, const char *material,
                     !tool_in_groups(name, q->groups)) {
                     buf_puts(&out, "That tool is not available for this question. Answer "
                                    "with the tool `answer`.");
+                    tries++;
+                } else if (q->room_pct > 0 && p->context_limit > 0 &&
+                           a->last_context * 100 >= (long long)q->room_pct * p->context_limit) {
+                    buf_printf(&out, "No more lookups: the context is %d%% full. Answer now "
+                                     "with what you know, by calling `answer`.",
+                               (int)(a->last_context * 100 / p->context_limit));
                     tries++;
                 } else if (++used > lookups) {
                     buf_printf(&out, "No more lookups (%d used). Answer now with what you "
@@ -1097,12 +1104,15 @@ int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph)
 
     tplan_doc_path(tp, ph, path, sizeof path);
     if (!path[0] || !ph->sections[0]) return -1;
-    lookups = a->cfg->step_budget > 0 ? a->cfg->step_budget / 3 : 8;
-    if (lookups < 4) lookups = 4;
-    if (lookups > 10) lookups = 10;
+    /* the lookups of a document: as many as a step may make calls, and no more than fit -
+       they end when the context is half full, the findings are still to be written */
+    lookups = a->cfg->step_budget > 0 ? a->cfg->step_budget : 24;
+    if (lookups < 8) lookups = 8;
+    if (lookups > 24) lookups = 24;
     buf_init(&findings);
 
     memset(&q, 0, sizeof q);
+    q.room_pct = 50;
     q.a = a;
     q.what = "document";
     q.system = DOC_SYSTEM;
@@ -1157,8 +1167,8 @@ int planq_doc_step(agent_t *a, step_t *s, const phase_t *ph)
         buf_init(&quest);
         buf_printf(&quest, "Before the document \"%s\" is written (sections: %s), look up "
                            "what it needs: at most %d lookups, each for one concrete thing "
-                           "you do not know yet%s. Do not look up what is already shown "
-                           "above. Then answer with your findings: short facts with where "
+                           "you do not know yet%s. Several lookups can go into one response. "
+                           "Do not look up what is already shown above. Then answer with your findings: short facts with where "
                            "they come from (file and name, command, URL). The sections are "
                            "written from these findings alone, without further lookups.",
                    ph->title, ph->sections, lookups,

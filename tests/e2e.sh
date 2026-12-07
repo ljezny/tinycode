@@ -226,6 +226,18 @@ check "thinkkeep: off after a routine tool" has "$T/log/req_2.json" '"thinking":
 check "thinkkeep: stays off after an error in a long conversation" has "$T/log/req_3.json" '"thinking":{"type":"disabled"}'
 check "thinkkeep: switch named in the request line" has "$T/err" 'thinking switched'
 
+# 4b2. compaction does not deliberate: it keeps the mode the conversation has (off here)
+setup thinkcompact
+resp_tool "$S/resp_1" t1 bash '{"command":"echo hi"}'
+resp_text "$S/resp_2" "Done."
+resp_text "$S/resp_3" "Summary: said hi."
+start_mock "mock.think = auto"
+run_tc_stdin 'go\n/compact\n/exit\n' --mode auto
+stop_mock
+check "thinkcompact: off after the tool" has "$T/log/req_2.json" '"thinking":{"type":"disabled"}'
+check "thinkcompact: compaction sent without thinking" has "$T/log/req_3.json" '"thinking":{"type":"disabled"}'
+check "thinkcompact: it is the compaction request" has "$T/log/req_3.json" 'ummar'
+
 # 4c. a long source file is read as an outline, one definition by name
 setup outline
 { printf 'final class Player {\n    func load() {\n        work()\n    }\n'
@@ -1153,6 +1165,7 @@ check "sdlc: step 1 given" has "$T/log/req_5.json" 'Do step 1 now: Check cc'
 check "sdlc: one lookup round per document" has "$T/log/req_8.json" 'look up what it needs'
 check "sdlc: empty project offers no file tools" hasnt "$T/log/req_8.json" '"name":"read_file"'
 check "sdlc: sections written without tools" hasnt "$T/log/req_9.json" '"name":"web_search"'
+check "sdlc: lookups of a document follow the step budget" has "$T/log/req_8.json" 'at most 24 lookups'
 check "sdlc: findings carried to the sections" has "$T/log/req_9.json" 'nothing to look up, the folder is empty'
 check "sdlc: document asked by sections" has "$T/log/req_9.json" 'Write the section \\"Current state\\"'
 check "sdlc: earlier sections carried on" has "$T/log/req_10.json" 'Empty directory, nothing to reuse'
