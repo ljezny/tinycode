@@ -26,8 +26,8 @@ static const tool_def TOOLS[] = {
      0, tool_bash, 0},
     {"read_file",
      "Read a file. Text output lines are prefixed with line numbers (cat -n style). A long "
-     "source file comes back as an outline: its first lines and its definitions with line "
-     "numbers - then read the part you need with symbol (one function, class or type by "
+     "source file comes back as an outline only: its definitions with the lines they take, "
+     "no code - then read the part you need with symbol (one function, class or type by "
      "name) or with offset/limit. Images (PNG, JPEG, GIF, WebP) are returned as "
      "images you can see, e.g. screenshots or diagrams. PDFs are returned as extracted "
      "text (no OCR, so scanned pages have none), one '--- page N ---' header per page; "

@@ -280,9 +280,9 @@ start_mock "mock.context_limit = 32768"
 run_tc --mode auto -p "go"
 stop_mock
 check "outline: exit 0" [ "$RC" = 0 ]
-check "outline: definitions listed with their lines" has "$T/log/req_2.json" 'load 2-4, play 205-207'
+check "outline: definitions listed with their lines" has "$T/log/req_2.json" '205-207\\t    func play() {'
 check "outline: the rest is not sent" hasnt "$T/log/req_2.json" 'filler 150'
-check "outline: says what was not seen" has "$T/log/req_2.json" 'You have NOT seen lines 41-208'
+check "outline: says that no code is shown" has "$T/log/req_2.json" 'None of the code is shown'
 check "outline: definition by name" has "$T/log/req_3.json" 'sound()'
 check "outline: only that definition" hasnt "$T/log/req_3.json" 'filler 150'
 

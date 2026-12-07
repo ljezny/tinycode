@@ -271,9 +271,9 @@ tinycode k němu přiloží místa, na kterých model naposledy pracoval (posled
 a čtení, nejvýš 5 míst a asi 10 % kontextu), tak jak jsou teď na disku. Model je nemusí
 číst znovu.
 
-**Čtení po malých kusech:** dlouhý zdrojový soubor se vrací jako osnova: začátek a seznam
-definic s řádky, které zabírají (`load 8-13, SelfTestView 593-972 (380 lines - read it in
-parts)`), takže model vidí, co je velké, dřív než si o to řekne. Jedno čtení dlouhého
+**Čtení po malých kusech:** dlouhý zdrojový soubor se vrací jen jako osnova: jeden
+řádek na definici s rozsahem řádků a jejím prvním řádkem (`593-972  struct SelfTestView: View {
+<- 380 lines: read it in parts`), žádný kód, takže model vidí, co je velké, dřív než si o to řekne. Jedno čtení dlouhého
 souboru vrátí nejvýš tolik řádků, kolik smí mít soubor vrácený celý (kontext / 384, 120 až
 600) - platí pro rozsah i pro definici podle jména; zbytek se čte dalším voláním, jen
 když je potřeba. Od poloviny zaplněného kontextu dostane model s výsledkem čtení

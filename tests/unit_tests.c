@@ -845,10 +845,10 @@ static void test_tools(void)
         CHECK(tool_outline_lines() == 120);
         CHECK(run(tool_read_file, "{\"path\":\"P.swift\"}", &out) == 0);
         CHECK(strstr(out.p, "too long to return whole") != NULL);
-        CHECK(strstr(out.p, "Definitions (name, lines): Player 4-148 (145 lines - read it in parts), load 8-13, play 145-147") != NULL);
-        CHECK(strstr(out.p, "     4\tfinal class Player {") != NULL);
+        CHECK(strstr(out.p, "4-148\tfinal class Player {   <- 145 lines: read it in parts\n8-13\t    func load(_ u: String) throws {\n145-147\t    func play() {\n") != NULL);
+        CHECK(strstr(out.p, "import Foundation") == NULL); /* an outline, not the head */
         CHECK(strstr(out.p, "filler 100") == NULL);
-        CHECK(strstr(out.p, "You have NOT seen lines 41-148") != NULL);
+        CHECK(strstr(out.p, "None of the code is shown") != NULL);
         CHECK(strstr(out.p, "read_file(path=\"P.swift\", symbol=\"load,play\")") != NULL);
         /* one read stays small: a long definition and a long range come back as a part */
         CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"symbol\":\"Player\"}", &out) == 0);

@@ -336,7 +336,6 @@ static void show_lines(const char *data, size_t len, long first, long last, buf_
     }
 }
 
-#define OUTLINE_HEAD 40
 
 static const char *path_ext(const char *p)
 {
@@ -487,8 +486,7 @@ static int read_one_symbol(const char *p, const char *sym, const char *data, siz
     return 0;
 }
 
-/* A long source file read without a range: its start and its definitions, not the whole
-   text. Returns 0 when the file is not one to outline. */
+/* A long source file read without a range: its definitions, not its text. Returns 0 when the file is not one to outline. */
 static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
 {
     buf_t syms;
@@ -503,10 +501,10 @@ static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
         buf_free(&syms);
         return 0;
     }
-    buf_printf(out, "[%s has %ld lines - too long to return whole. Below: its first %d lines, "
-                    "then its definitions with the lines they take.]\n", p, total, OUTLINE_HEAD);
-    show_lines(data, len, 1, OUTLINE_HEAD, out);
-    {   /* "name from-to": the model sees what is large before it asks for it */
+    buf_printf(out, "[%s has %ld lines - too long to return whole. This is its outline: every "
+                    "definition with the lines it takes. None of the code is shown.]\n", p, total);
+    {   /* "from-to<TAB>the line that opens it": the model sees what there is and what is
+           large before it asks for any of it */
         buf_t wl, list;
         const char *q;
         buf_init(&wl);
@@ -518,19 +516,25 @@ static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
             colon = memchr(q, ':', sn);
             if (colon) {
                 long from = atol(colon + 1), to = def_end(data, len, from, total);
-                buf_printf(&list, "%s%.*s %ld-%ld", list.len ? ", " : "", (int)(colon - q), q,
-                           from, to);
+                const char *l = line_at(data, len, from), *le;
+                size_t ll;
+                le = memchr(l, '\n', (size_t)(data + len - l));
+                ll = le ? (size_t)(le - l) : (size_t)(data + len - l);
+                if (ll && l[ll - 1] == '\r') ll--;
+                if (ll > 120) ll = 120;
+                buf_printf(&list, "%ld-%ld\t%.*s", from, to, (int)ll, l);
                 if (to - from + 1 > max)
-                    buf_printf(&list, " (%ld lines - read it in parts)", to - from + 1);
+                    buf_printf(&list, "   <- %ld lines: read it in parts", to - from + 1);
+                buf_putc(&list, '\n');
             }
             if (!e) break;
             q = e + 1;
             while (*q == ' ') q++;
         }
-        if (list.len && list.len < 12000)
-            buf_printf(out, "...\nDefinitions (name, lines): %s\n", buf_str(&list));
+        if (list.len && list.len < 16000)
+            buf_puts(out, buf_str(&list));
         else
-            buf_printf(out, "...\nDefinitions: %s\n", buf_str(&syms));
+            buf_printf(out, "Definitions: %s\n", buf_str(&syms));
         buf_free(&wl);
         buf_free(&list);
     }
@@ -546,10 +550,10 @@ static int read_outline(const char *p, const char *data, size_t len, buf_t *out)
             char *sp;
             while ((sp = strstr(ex, ", ")) != NULL) memmove(sp + 1, sp + 2, strlen(sp + 2) + 1);
         }
-        buf_printf(out, "You have NOT seen lines %d-%ld. Read the definitions you need by "
-                        "name, several in one call - e.g. read_file(path=\"%s\", "
-                        "symbol=\"%s\"). Do not read the rest of the file with offset.",
-                   OUTLINE_HEAD + 1, total, p, ex);
+        buf_printf(out, "Read the definitions you need by name, several in one call - e.g. "
+                        "read_file(path=\"%s\", symbol=\"%s\") - or a few lines with "
+                        "offset/limit. Do not read the file from its start to its end.",
+                   p, ex);
     }
     buf_free(&syms);
     return 1;
