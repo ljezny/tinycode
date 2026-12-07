@@ -3037,7 +3037,7 @@ int agent_compact(agent_t *a, const char *instructions)
     char *system, *status;
     buf_t prompt, summary;
     json_value *blk, *msgs;
-    int rc;
+    int rc, brief;
     profile_t *p = config_active(a->cfg);
 
     if (json_count(a->messages) == 0) {
@@ -3047,11 +3047,28 @@ int agent_compact(agent_t *a, const char *instructions)
     /* history must end with an assistant turn before we add the request */
     msgs = json_clone(a->messages);
     buf_init(&prompt);
-    buf_puts(&prompt,
-        "Summarize this conversation so it can be continued in a new session. Do not "
-        "call any tools. Include: the user's requests and intent, key decisions, files "
-        "read or changed (with paths), the current state of the work, errors and how "
-        "they were resolved, and the next steps. Be thorough but concise.");
+    /* The summary is written at the model's output speed and then read again as new
+       context, so its length is paid twice. Inside a plan step tinycode carries most of
+       it anyway (task, plan, journal, the places worked on), so only what is in the
+       model's head is asked for. */
+    brief = a->tp && !a->plan_mode && tplan_is_open(a->tp);
+    if (brief)
+        buf_puts(&prompt,
+            "Summarize this conversation so the step can go on from the summary alone. Do "
+            "not call any tools. At most 250 words, as short notes:\n"
+            "- what you found out that matters (facts, with file and line),\n"
+            "- what you decided to do, and why,\n"
+            "- what of it is done already and what is not,\n"
+            "- the very next action.\n"
+            "Leave out the task, the plan, its journal and the text of files: tinycode "
+            "keeps those and gives the places you worked on back with the summary.");
+    else
+        buf_puts(&prompt,
+            "Summarize this conversation so it can be continued in a new session. Do not "
+            "call any tools. Include: the user's requests and intent, key decisions, files "
+            "read or changed (with paths), the current state of the work, errors and how "
+            "they were resolved, and the next steps. At most 400 words: short notes, no "
+            "file contents.");
     if (instructions && *instructions) {
         buf_puts(&prompt, "\nAdditional instructions: ");
         buf_puts(&prompt, instructions);
@@ -3079,6 +3096,8 @@ int agent_compact(agent_t *a, const char *instructions)
         else if (!strcmp(th, "on")) req.think = LLM_THINK_ON;
         else if (!strcmp(th, "off")) req.think = LLM_THINK_OFF;
         else req.think = LLM_THINK_OFF;
+        /* without thinking the answer is the summary only: stop a model that rambles */
+        if (req.think == LLM_THINK_OFF) req.max_tokens = brief ? 1000 : 1600;
     }
     ui_info("[compacting conversation...]");
     {

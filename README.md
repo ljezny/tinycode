@@ -260,6 +260,12 @@ běžel znovu. Dělá se to po dávkách, až když je kontext z větší část
 stojí server jeden prefill od toho místa. Na prahu kompakce se uklidí znovu, a když to
 stačí, konverzace se neshrnuje vůbec.
 
+**Krátké shrnutí:** shrnutí se píše rychlostí výstupu modelu a pak se znovu čte jako nový
+kontext, takže jeho délka se platí dvakrát. V kroku plánu se proto model ptá jen na to, co
+tinycode sám nenese (co zjistil, co se rozhodl udělat, co je hotové, další akce; nejvýš
+250 slov), mimo plán nejvýš 400 slov. Při `think = auto`/`off` se nepřemýšlí a výstup je
+omezený (`max_tokens` 1000 / 1600).
+
 **Po kompakci se vrátí rozpracovaná místa:** shrnutí neobsahuje text souborů, takže
 tinycode k němu přiloží místa, na kterých model naposledy pracoval (poslední úpravy
 a čtení, nejvýš 5 míst a asi 10 % kontextu), tak jak jsou teď na disku. Model je nemusí

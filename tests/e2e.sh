@@ -237,6 +237,8 @@ stop_mock
 check "thinkcompact: off after the tool" has "$T/log/req_2.json" '"thinking":{"type":"disabled"}'
 check "thinkcompact: compaction sent without thinking" has "$T/log/req_3.json" '"thinking":{"type":"disabled"}'
 check "thinkcompact: it is the compaction request" has "$T/log/req_3.json" 'ummar'
+check "thinkcompact: short summary asked for" has "$T/log/req_3.json" 'At most 400 words'
+check "thinkcompact: output capped" has "$T/log/req_3.json" '"max_tokens":1600'
 
 # 4b3. a project whose self-test already reports R1-R4: a new plan numbers its
 # requirements after them, so an id never has two meanings
@@ -561,6 +563,24 @@ check "planok: no step state in system prompt" sh -c '! echo "$1" | grep -q -e "
 check "planok: plan_status once in the conversation" [ "$status_ok" = 1 ]
 check "planok: status stays in its message inside a step" sh -c '[ "$(echo "$1" | grep -o "<plan_status>.*" | cut -c1-400)" = "$(echo "$2" | grep -o "<plan_status>.*" | cut -c1-400)" ]' x "$(msgsof 3)" "$(msgsof 4)"
 check "planok: step 2 status in last message" sh -c 'echo "$1" | grep -q "CURRENT STEP 2: Create files"' x "$(tailof 5)"
+
+# 20a2. compaction inside a plan step asks only for what tinycode does not carry itself
+setup plancompact
+freeform
+resp_tool "$S/resp_1" p1 answer "{\"title\":\"Make files\",\"filename\":\"make-files\",\"steps\":$STEPS}"
+resp_tool "$S/resp_2" b1 bash '{"command":"echo checked"}'
+sed 's/"input_tokens":100/"input_tokens":30000/' "$S/resp_2" > "$S/resp_2.new" && mv "$S/resp_2.new" "$S/resp_2"
+resp_text "$S/resp_3" "SUMMARY-STEP"
+resp_text "$S/resp_4" "cc ran fine"
+start_mock "mode = auto
+mock.context_limit = 32768
+mock.think = auto"
+run_tc_stdin '/plan feature make files\ny\n/exit\n'
+stop_mock
+check "plancompact: compacted in the step" has "$T/log/req_3.json" 'Summarize this conversation so the step can go on'
+check "plancompact: short notes asked for" has "$T/log/req_3.json" 'At most 250 words'
+check "plancompact: output capped" has "$T/log/req_3.json" '"max_tokens":1000'
+check "plancompact: summary carried on" has "$T/log/req_4.json" 'SUMMARY-STEP'
 
 # 21. the model reports but says the step is not finished -> it is sent back to work
 setup plannudge
