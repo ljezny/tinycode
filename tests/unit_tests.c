@@ -878,6 +878,35 @@ static void test_tools(void)
         CHECK(strstr(out.p, "load:8") != NULL);
         CHECK(run(tool_read_file, "{\"path\":\"P.swift\",\"offset\":100,\"limit\":3}", &out) == 0);
         CHECK(strstr(out.p, "   100\t") != NULL && strstr(out.p, "too long") == NULL);
+        {   /* a long document: its headings, then a section by its heading */
+            buf_t md;
+            buf_init(&md);
+            buf_puts(&md, "# Design\n\nintro\n\n## Structure\n");
+            for (k = 0; k < 70; k++) buf_printf(&md, "structure line %d\n", k);
+            buf_puts(&md, "\n## Files\n\n```\n# not a heading\n```\n- a.c\n\n### Tests\n- t.c\n\n## Self-test\n");
+            for (k = 0; k < 70; k++) buf_printf(&md, "selftest line %d\n", k);
+            CHECK(tc_write_file("D.md", md.p, md.len) == 0);
+            buf_free(&md);
+            CHECK(run(tool_read_file, "{\"path\":\"D.md\"}", &out) == 0);
+            CHECK(strstr(out.p, "None of the text is shown") != NULL);
+            CHECK(strstr(out.p, "1-157\t# Design\n5-76\t## Structure\n77-86\t## Files\n84-86\t### Tests\n87-157\t## Self-test\n") != NULL);
+            CHECK(strstr(out.p, "not a heading") == NULL && strstr(out.p, "structure line") == NULL);
+            CHECK(strstr(out.p, "symbol=\"Self-test\"") != NULL);
+            CHECK(run(tool_read_file, "{\"path\":\"D.md\",\"symbol\":\"files; ## Tests\"}", &out) == 0);
+            CHECK(strstr(out.p, "section Files: lines 77-86 of 157") != NULL);
+            CHECK(strstr(out.p, "    82\t- a.c") != NULL);
+            CHECK(strstr(out.p, "section Tests: lines 84-86") != NULL);
+            CHECK(strstr(out.p, "selftest line") == NULL);
+            CHECK(run(tool_read_file, "{\"path\":\"D.md\",\"symbol\":\"self\"}", &out) == 0);
+            CHECK(strstr(out.p, "section Self-test: lines 87-157") != NULL); /* a part of the heading */
+            CHECK(run(tool_read_file, "{\"path\":\"D.md\",\"symbol\":\"Interfaces\"}", &out) != 0);
+            CHECK(strstr(out.p, "no section 'Interfaces'") != NULL && strstr(out.p, "Structure; Files") != NULL);
+            CHECK(tc_write_file("S.md", "# Short\n\n## A\ntext\n\n## B\ntext\n", 30) == 0);
+            CHECK(run(tool_read_file, "{\"path\":\"S.md\"}", &out) == 0);
+            CHECK(strstr(out.p, "     4\ttext") != NULL); /* a short one comes back whole */
+            remove("D.md");
+            remove("S.md");
+        }
         tool_set_outline(0); /* a code review reads whole files */
         CHECK(run(tool_read_file, "{\"path\":\"P.swift\"}", &out) == 0);
         CHECK(strstr(out.p, "filler 100") != NULL);

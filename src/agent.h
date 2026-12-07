@@ -40,6 +40,8 @@ typedef struct {
     char tool_groups[64];     /* tool groups of the current plan phase ("" = all) */
     char listed_groups[64];   /* groups the tools array was built with (phase_tools=hide) */
     char groups_phase[96];    /* phase title the groups come from (for messages) */
+    int write_err;            /* the last tool round had a write or an edit that failed */
+    int compact_held;         /* the compaction was put off once for the model to repeat it */
     int tool_err;             /* the last tool round had an error (think=auto) */
     int think_step;           /* plan step the model last thought about (think=auto) */
     int context_resets;       /* step_context resets done */

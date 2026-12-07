@@ -268,6 +268,23 @@ check "ctxnote: no reminder while there is room" hasnt "$T/log/req_2.json" 'toke
 check "ctxnote: reminder with the read" has "$T/log/req_3.json" '% full, about'
 check "ctxnote: says to act" has "$T/log/req_3.json" 'read only what you still need, then act'
 
+# 4b5. a change that failed is repeated before the context is compacted
+setup holdcompact
+echo "alpha" > "$T/work/a.txt"
+resp_tool "$S/resp_1" e1 edit_file '{"path":"a.txt","old_string":"beta","new_string":"gamma"}'
+sed 's/"input_tokens":100/"input_tokens":27000/' "$S/resp_1" > "$S/resp_1.new" && mv "$S/resp_1.new" "$S/resp_1"
+resp_tool "$S/resp_2" e2 edit_file '{"path":"a.txt","old_string":"alpha","new_string":"gamma"}'
+sed 's/"input_tokens":100/"input_tokens":27000/' "$S/resp_2" > "$S/resp_2.new" && mv "$S/resp_2.new" "$S/resp_2"
+resp_text "$S/resp_3" "SUMMARY-HELD"
+resp_text "$S/resp_4" "Done."
+start_mock "mock.context_limit = 32768"
+run_tc --mode auto -p "go"
+stop_mock
+check "holdcompact: said so" has "$T/err" 'the last change failed: it is repeated first'
+check "holdcompact: no compaction right after the failure" hasnt "$T/log/req_2.json" 'Summarize this conversation'
+check "holdcompact: the change repeated" has "$T/work/a.txt" 'gamma'
+check "holdcompact: compacted after it" has "$T/log/req_3.json" 'Summarize this conversation'
+
 # 4c. a long source file is read as an outline, one definition by name
 setup outline
 { printf 'final class Player {\n    func load() {\n        work()\n    }\n'

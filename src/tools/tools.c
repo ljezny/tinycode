@@ -27,7 +27,7 @@ static const tool_def TOOLS[] = {
     {"read_file",
      "Read a file. Text output lines are prefixed with line numbers (cat -n style). A long "
      "source file comes back as an outline only: its definitions with the lines they take, "
-     "no code - then read the part you need with symbol (one function, class or type by "
+     "no code, and a long Markdown document as its headings (symbol is then a heading) - then read the part you need with symbol (one function, class or type by "
      "name) or with offset/limit. Images (PNG, JPEG, GIF, WebP) are returned as "
      "images you can see, e.g. screenshots or diagrams. PDFs are returned as extracted "
      "text (no OCR, so scanned pages have none), one '--- page N ---' header per page; "

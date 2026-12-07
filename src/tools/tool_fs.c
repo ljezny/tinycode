@@ -26,6 +26,12 @@ static int need_str(const json_value *in, const char *key, const char **val, buf
 
 static int read_symbol(const char *p, const char *sym, const char *data, size_t len, buf_t *out);
 static int read_outline(const char *p, const char *data, size_t len, buf_t *out);
+static int is_markdown(const char *p);
+static int md_is_long(const char *data, size_t len);
+static long md_show(const char *data, size_t len, long first, long last, buf_t *out);
+static int read_md_outline(const char *p, const char *data, size_t len, buf_t *out);
+static int read_md_section(const char *p, const char *sym, const char *data, size_t len,
+                           buf_t *out);
 static long count_lines(const char *data, size_t len);
 
 /* Append lines offset.. (at most limit) of text with cat -n style numbers. */
@@ -154,11 +160,13 @@ int tool_read_file(const json_value *in, buf_t *out)
     {
         const char *sym = json_get_str(in, "symbol", NULL);
         if (sym && *sym) {
-            int rc = read_symbol(p, sym, data, len, out);
+            int rc = is_markdown(p) ? read_md_section(p, sym, data, len, out)
+                                    : read_symbol(p, sym, data, len, out);
             free(data);
             return rc;
         }
-        if (!json_get(in, "offset") && !json_get(in, "limit") && read_outline(p, data, len, out)) {
+        if (!json_get(in, "offset") && !json_get(in, "limit") &&
+            (read_outline(p, data, len, out) || read_md_outline(p, data, len, out))) {
             free(data);
             return 0;
         }
@@ -168,6 +176,17 @@ int tool_read_file(const json_value *in, buf_t *out)
         number_lines(data, len, offset, 80, out); /* a part, not the rest of a long file */
         if (out->len && out->p[out->len - 1] == ')')
             buf_puts(out, " - or read a definition by name with symbol");
+    } else if (is_markdown(p) && md_is_long(data, len)) {
+        long total = count_lines(data, len), want = offset + limit - 1, last;
+        if (want > total) want = total;
+        if (offset > total) {
+            buf_printf(out, "(file has only %ld lines)", total);
+        } else {
+            last = md_show(data, len, offset, want, out);
+            if (last < total)
+                buf_printf(out, "... (%ld more lines; use offset=%ld to continue, or read a "
+                                "section by its heading with symbol)", total - last, last + 1);
+        }
     } else if (tool_outline_lines() > 0 && repomap_is_source(p) &&
                count_lines(data, len) > tool_outline_lines() && limit > tool_outline_lines()) {
         /* a range asked for is a part too: no more than a file that is returned whole */
@@ -485,6 +504,164 @@ static int read_one_symbol(const char *p, const char *sym, const char *data, siz
     }
     return 0;
 }
+
+/* ---- documents: a long Markdown file is read as its headings, then section by section ---- */
+
+#define MD_MAX 64
+
+typedef struct {
+    long from, to;      /* lines, the heading included */
+    int level;
+    const char *title;  /* in the file's text */
+    size_t tlen;
+} md_sec;
+
+static int is_markdown(const char *p)
+{
+    const char *e = path_ext(p);
+    return e && (!strcasecmp(e, "md") || !strcasecmp(e, "markdown"));
+}
+
+/* The headings ("#".."######", outside code fences) and the lines each section takes: up
+   to the next heading of the same or a higher level. */
+static int md_sections(const char *data, size_t len, md_sec *sec, long *total)
+{
+    const char *s = data, *end = data + len;
+    long lineno = 1;
+    int n = 0, fence = 0, i, k;
+    while (s < end) {
+        const char *nl = memchr(s, '\n', (size_t)(end - s));
+        const char *le = nl ? nl : end, *t = s;
+        if (le - s >= 3 && (!memcmp(s, "```", 3) || !memcmp(s, "~~~", 3))) fence = !fence;
+        if (!fence && *t == '#') {
+            int lv = 0;
+            while (t < le && *t == '#') { t++; lv++; }
+            if (lv <= 6 && t < le && *t == ' ' && n < MD_MAX) {
+                const char *b = le;
+                while (t < le && *t == ' ') t++;
+                while (b > t && (b[-1] == ' ' || b[-1] == '\r' || b[-1] == '#')) b--;
+                sec[n].from = lineno;
+                sec[n].to = 0;
+                sec[n].level = lv;
+                sec[n].title = t;
+                sec[n].tlen = (size_t)(b - t);
+                n++;
+            }
+        }
+        lineno++;
+        s = nl ? nl + 1 : end;
+    }
+    *total = lineno - 1;
+    for (i = 0; i < n; i++) {
+        sec[i].to = *total;
+        for (k = i + 1; k < n; k++)
+            if (sec[k].level <= sec[i].level) { sec[i].to = sec[k].from - 1; break; }
+    }
+    return n;
+}
+
+static size_t md_room(void) { return (size_t)tool_outline_lines() * 60; } /* 49k: 7.7 kB */
+
+/* Lines first..last, numbered and whole (prose has long lines), as long as they fit. */
+static long md_show(const char *data, size_t len, long first, long last, buf_t *out)
+{
+    const char *s = data, *end = data + len;
+    size_t start = out->len, room = md_room();
+    long lineno = 1, shown = 0;
+    while (s < end && lineno <= last) {
+        const char *nl = memchr(s, '\n', (size_t)(end - s));
+        const char *le = nl ? nl : end;
+        if (lineno >= first) {
+            size_t ll = (size_t)(le - s);
+            if (ll && s[ll - 1] == '\r') ll--;
+            if (shown && out->len - start + ll > room) break;
+            buf_printf(out, "%6ld\t", lineno);
+            buf_append(out, s, ll > MAX_LINE_CHARS ? MAX_LINE_CHARS : ll);
+            buf_putc(out, '\n');
+            shown++;
+        }
+        lineno++;
+        s = nl ? nl + 1 : end;
+    }
+    return first + shown - 1; /* the last line shown */
+}
+
+static int md_is_long(const char *data, size_t len)
+{
+    long max = tool_outline_lines();
+    return max > 0 && (count_lines(data, len) > max || len > md_room());
+}
+
+/* A long document read without a range: its headings. 0 when it is not one to outline. */
+static int read_md_outline(const char *p, const char *data, size_t len, buf_t *out)
+{
+    md_sec sec[MD_MAX];
+    long total;
+    int n, i;
+    if (!is_markdown(p) || !md_is_long(data, len)) return 0;
+    n = md_sections(data, len, sec, &total);
+    if (n < 2) return 0;
+    buf_printf(out, "[%s has %ld lines - too long to return whole. This is its outline: every "
+                    "heading with the lines its section takes. None of the text is shown.]\n",
+               p, total);
+    if (sec[0].from > 1) buf_printf(out, "1-%ld\t(text before the first heading)\n", sec[0].from - 1);
+    for (i = 0; i < n; i++) {
+        buf_printf(out, "%ld-%ld\t", sec[i].from, sec[i].to);
+        buf_append(out, "######", (size_t)sec[i].level);
+        buf_printf(out, " %.*s\n", (int)(sec[i].tlen > 120 ? 120 : sec[i].tlen), sec[i].title);
+    }
+    {
+        const md_sec *ex = &sec[n - 1];
+        buf_printf(out, "Read the sections you need by their heading, several in one call "
+                        "separated by ';' - e.g. read_file(path=\"%s\", symbol=\"%.*s\"). Do "
+                        "not read the document from its start to its end.",
+                   p, (int)(ex->tlen > 80 ? 80 : ex->tlen), ex->title);
+    }
+    return 1;
+}
+
+/* read_file symbol=... of a document: the sections with those headings. */
+static int read_md_section(const char *p, const char *sym, const char *data, size_t len,
+                           buf_t *out)
+{
+    md_sec sec[MD_MAX];
+    long total;
+    int n = md_sections(data, len, sec, &total), found = 0, asked = 0, i, pass;
+    const char *s = sym;
+    while (*s) {
+        const char *e = s + strcspn(s, ";"), *a = s, *b = e;
+        int hit = -1;
+        while (a < b && (*a == ' ' || *a == '#')) a++;
+        while (b > a && b[-1] == ' ') b--;
+        for (pass = 0; pass < 2 && hit < 0 && b > a; pass++) /* the heading, then a part of it */
+            for (i = 0; i < n && hit < 0; i++) {
+                size_t wl = (size_t)(b - a), k;
+                if (pass == 0 && sec[i].tlen == wl && !strncasecmp(sec[i].title, a, wl)) hit = i;
+                for (k = 0; pass == 1 && hit < 0 && k + wl <= sec[i].tlen; k++)
+                    if (!strncasecmp(sec[i].title + k, a, wl)) hit = i;
+            }
+        if (b > a && asked++ < 8) {
+            if (out->len) buf_puts(out, "\n");
+            if (hit < 0) {
+                buf_printf(out, "Error: no section '%.*s' in %s. Its headings:", (int)(b - a), a, p);
+                for (i = 0; i < n; i++)
+                    buf_printf(out, "%s %.*s", i ? ";" : "", (int)sec[i].tlen, sec[i].title);
+            } else {
+                long last;
+                buf_printf(out, "[%s, section %.*s: lines %ld-%ld of %ld]\n", p,
+                           (int)sec[hit].tlen, sec[hit].title, sec[hit].from, sec[hit].to, total);
+                last = md_show(data, len, sec[hit].from, sec[hit].to, out);
+                if (last < sec[hit].to)
+                    buf_printf(out, "(the section goes on to line %ld: read on with "
+                                    "offset=%ld only if you need it)\n", sec[hit].to, last + 1);
+                found++;
+            }
+        }
+        s = *e ? e + 1 : e;
+    }
+    return found ? 0 : -1;
+}
+
 
 /* A long source file read without a range: its definitions, not its text. Returns 0 when the file is not one to outline. */
 static int read_outline(const char *p, const char *data, size_t len, buf_t *out)

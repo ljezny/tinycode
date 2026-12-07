@@ -1514,6 +1514,7 @@ static int run_loop(agent_t *a)
         results = json_array();
         progressed = 0;
         a->tool_err = 0;
+        a->write_err = 0;
         for (blk = json_get(msg, "content")->u.kids.head; blk; blk = blk->next) {
             if (strcmp(json_get_str(blk, "type", ""), "tool_use") != 0) continue;
             ntools++;
@@ -1543,6 +1544,9 @@ static int run_loop(agent_t *a)
                 unsigned long long h = 1469598103934665603ULL; /* FNV-1a of name+input */
                 const char *c;
                 if (err) a->tool_err = 1;
+                if (err && td && !td->readonly && !td->network &&
+                    (!strcmp(tname, "edit_file") || !strcmp(tname, "write_file")))
+                    a->write_err = 1;
                 /* progress: a successful change (write, edit, command, download) or a
                    successful plan/goal tool call */
                 else if (!td || !td->readonly) progressed = 1;
@@ -1660,8 +1664,17 @@ static int run_loop(agent_t *a)
         if (a->in_step && a->step_reported) return 0; /* step_done, or nothing new to do */
         if (a->in_step && a->cfg->step_budget > 0 && a->step_calls >= a->cfg->step_budget)
             return RL_BUDGET;
-        if (over_threshold(a)) {
+        if (over_threshold(a) && a->write_err && !a->compact_held &&
+            a->last_context * 100 < (long long)p->context_limit * 92) {
+            /* the text of a change that failed is in the conversation only: a compaction now
+               would lose it, so the model repeats the change first */
+            a->compact_held = 1;
+            ui_info("[context %lld / %ld tokens reached %d%% - the last change failed: it is "
+                    "repeated first, the compaction comes after it]", a->last_context,
+                    p->context_limit, a->cfg->compact_at);
+        } else if (over_threshold(a)) {
             size_t saved = history_tidy(a);
+            a->compact_held = 0;
             long long est = a->last_context - (long long)(saved / 4);
             if (saved && est * 100 < (long long)p->context_limit * a->cfg->compact_at * 9 / 10) {
                 ui_info("[context %lld / %ld tokens reached %d%% - dropped reads and outputs "

@@ -279,6 +279,16 @@ souboru vrátí nejvýš tolik řádků, kolik smí mít soubor vrácený celý 
 když je potřeba. Od poloviny zaplněného kontextu dostane model s výsledkem čtení
 připomínku, kolik zbývá do kompakce (jednou na odpověď).
 
+**Osnova i pro dokumenty:** dlouhý Markdown (víc řádků, než smí mít soubor vrácený celý,
+nebo přes ~60 znaků na takový řádek) se vrací jako seznam nadpisů s řádky jejich sekcí.
+Sekci si model přečte podle nadpisu (`symbol="Self-test"`, víc sekcí oddělených `;`,
+stačí i část nadpisu). Dokumenty plánu mají sekce vynucené, takže to funguje i na těch,
+které už existují.
+
+**Neúspěšná úprava se nejdřív zopakuje:** když `edit_file`/`write_file` selže právě ve
+chvíli, kdy kontext dosáhl prahu kompakce, kompakce se o jeden požadavek odloží (do 92 %
+kontextu). Text úpravy je totiž jen v konverzaci a shrnutí by ho zahodilo.
+
 **Code review z git diffu:** v gitu si tinycode na začátku každého kroku zapamatuje stav
 pracovního stromu (commit, nebo `git stash create`, když jsou v něm necommitnuté změny; nic
 se tím nemění). Krok Code review pak dostane rovnou diff souborů změněných v iteraci od
