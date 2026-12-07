@@ -63,6 +63,8 @@ typedef struct {
     int st_lost;              /* server recomputed a stable prompt (cache lost) */
     int last_lost;
     long long last_in;
+    int unattended;           /* nobody to ask (tinycode --github): a plan is approved as made */
+    char only_groups[32];     /* tool groups offered at all ("" = every group) */
 } agent_t;
 
 void agent_init(agent_t *a, config_t *cfg, int interactive, perm_readline_fn rl);
@@ -91,6 +93,9 @@ void agent_record_speed(agent_t *a, const llm_result *res);
 void agent_update_tools(agent_t *a);
 /* Turn a model-proposed name into a safe file name ending in .md. */
 void plan_filename(const char *in, char *out, size_t outlen);
+
+/* Text of the model's last message ("" if none); caller frees. */
+char *agent_last_text(agent_t *a);
 
 /* Attach an image file to the next user message. 0 ok, -1 error (printed). */
 int agent_attach_image(agent_t *a, const char *path);

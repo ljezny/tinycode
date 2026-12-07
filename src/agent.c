@@ -96,6 +96,7 @@ void agent_update_tools(agent_t *a)
                 strcat(groups, ",bash");
         }
     }
+    if (a->only_groups[0] && !groups[0]) tc_strlcpy(groups, a->only_groups, sizeof groups);
     {
         /* hide the other groups when asked to, and by default whenever the context is
            cleared between steps: the prompt is computed anew there anyway, so a list
@@ -103,7 +104,7 @@ void agent_update_tools(agent_t *a)
         int hide = a->cfg->phase_tools == 2 ||
                    (a->cfg->phase_tools && !a->cfg->phase_tools_set &&
                     strcmp(a->cfg->step_context, "keep") != 0);
-        const char *listed = hide ? groups : "";
+        const char *listed = hide || a->only_groups[0] ? groups : "";
         int same = flags == a->tool_flags && a->tools && strcmp(listed, a->listed_groups) == 0;
         tc_strlcpy(a->tool_groups, groups, sizeof a->tool_groups); /* enforced in run_tool */
         if (same) return;
@@ -673,13 +674,15 @@ int agent_plan_commit(agent_t *a, const json_value *input, char *msg, size_t msg
     }
     ui_info("[plan saved to %s and %s]", tp->path_json, tp->path_md);
 
-    if (!a->perm.interactive || !a->perm.readline) {
+    if (a->unattended) {
+        ui_info("[unattended run: the plan is executed as it is]");
+        ans = xstrdup("y");
+    } else if (!a->perm.interactive || !a->perm.readline) {
         ui_info("[non-interactive session: the plan is not executed now - /plan resume "
                 "runs it]");
         tplan_free(tp);
         return PLAN_SAVED;
-    }
-    if (!a->cfg->plan_ask) {
+    } else if (!a->cfg->plan_ask) {
         ui_info("[plan approved automatically (plan_ask = 0) - executing]");
         ans = xstrdup("y");
     } else {
@@ -2913,6 +2916,23 @@ static int plan_run(agent_t *a, int clear_first, const char *user)
                 cur ? cur->id : 0, a->pause_why[0] ? ": " : "", a->pause_why);
     }
     return rc == EX_PAUSE ? 0 : rc;
+}
+
+char *agent_last_text(agent_t *a)
+{
+    const json_value *m, *last = NULL, *c, *b;
+    buf_t out;
+    buf_init(&out);
+    for (m = a->messages ? a->messages->u.kids.head : NULL; m; m = m->next)
+        if (!strcmp(json_get_str(m, "role", ""), "assistant")) last = m;
+    c = last ? json_get(last, "content") : NULL;
+    if (c && c->type == JSON_STRING) buf_puts(&out, c->u.str.s);
+    for (b = c && c->type == JSON_ARRAY ? c->u.kids.head : NULL; b; b = b->next)
+        if (!strcmp(json_get_str(b, "type", ""), "text")) {
+            if (out.len) buf_putc(&out, '\n');
+            buf_puts(&out, json_get_str(b, "text", ""));
+        }
+    return buf_detach(&out);
 }
 
 int agent_plan_continue(agent_t *a)

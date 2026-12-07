@@ -11,6 +11,7 @@
 #include "setup.h"
 
 #include "linenoise.h"
+#include "github.h"
 #include "tools/tools.h"
 
 #include <errno.h>
@@ -60,7 +61,8 @@ static void usage(void)
     printf(
         "tinycode %s - a tiny coding agent in C\n\n"
         "usage: tinycode [options]              interactive session\n"
-        "       tinycode [options] -p PROMPT    run one prompt and exit (- reads stdin)\n\n"
+        "       tinycode [options] -p PROMPT    run one prompt and exit (- reads stdin)\n"
+        "       tinycode [options] --github     work on this repository's GitHub issues\n\n"
         "options:\n"
         "  --profile NAME      endpoint profile (anthropic, ollama, ...)\n"
         "  --model NAME        model (ollama:NAME also switches profile)\n"
@@ -70,6 +72,9 @@ static void usage(void)
         "  --config FILE       config file (default ~/.tinycode/config)\n"
         "  --no-color          disable ANSI colors\n"
         "  --selftest-tls [URL] test HTTPS connectivity (default api.anthropic.com)\n"
+        "  --github            watch the issues labelled \"tinycode\" (needs gh): analyse them,\n"
+        "                      on /implement make the change and open a pull request\n"
+        "  --once              with --github: look once, do what there is, and exit\n"
         "  --setup             find Ollama models, ask for a Claude API key, write the config\n"
         "  --update            update tinycode (git pull + make, or the installer)\n"
         "  --version, -h\n",
@@ -234,7 +239,7 @@ int main(int argc, char **argv)
     agent_t agent;
     const char *prompt = NULL, *config_path = NULL, *profile = NULL, *model = NULL;
     const char *base_url = NULL, *mode = NULL, *selftest = NULL;
-    int max_turns = 0, color, i, rc = 0, do_selftest = 0, do_setup = 0;
+    int max_turns = 0, color, i, rc = 0, do_selftest = 0, do_setup = 0, do_github = 0, once = 0;
     char err[512];
     char *stdin_prompt = NULL;
 
@@ -258,6 +263,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--max-turns")) { NEEDARG(); max_turns = atoi(argv[++i]); }
         else if (!strcmp(a, "--config")) { NEEDARG(); config_path = argv[++i]; }
         else if (!strcmp(a, "--no-color")) color = 0;
+        else if (!strcmp(a, "--github")) do_github = 1;
+        else if (!strcmp(a, "--once")) once = 1;
         else if (!strcmp(a, "--selftest-tls")) {
             do_selftest = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') selftest = argv[++i];
@@ -360,6 +367,11 @@ int main(int argc, char **argv)
     if (do_selftest)
         return selftest_tls(&cfg, selftest ? selftest : "https://api.anthropic.com/v1/models");
 
+    if (do_github) {
+        rc = github_run(&cfg, once);
+        http_close_all();
+        return rc;
+    }
     if (prompt) {
         if (!strcmp(prompt, "-")) prompt = stdin_prompt = read_stdin_all();
         agent_init(&agent, &cfg, 0, NULL);

@@ -60,6 +60,8 @@ void config_defaults(config_t *c)
     tc_strlcpy(c->step_context, "auto", sizeof c->step_context);
     c->timeout_ms = 300000;
     tc_strlcpy(c->plans_dir, "plans", sizeof c->plans_dir);
+    tc_strlcpy(c->github_label, "tinycode", sizeof c->github_label);
+    c->github_poll = 60;
 }
 
 profile_t *config_profile(config_t *c, const char *name)
@@ -183,6 +185,11 @@ int config_set(config_t *c, const char *key, const char *value)
         tc_strlcpy(c->step_context, value, sizeof c->step_context);
     } else if (strcmp(key, "github_token") == 0) {
         tc_strlcpy(c->github_token, value, sizeof c->github_token);
+    } else if (strcmp(key, "github_label") == 0) {
+        if (!*value) return -1;
+        tc_strlcpy(c->github_label, value, sizeof c->github_label);
+    } else if (strcmp(key, "github_poll") == 0) {
+        c->github_poll = atoi(value) < 10 ? 10 : atoi(value);
     } else if (strcmp(key, "plan_ask") == 0) {
         c->plan_ask = parse_bool(value);
     } else if (strcmp(key, "plan_look") == 0) {

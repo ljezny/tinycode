@@ -77,6 +77,7 @@ echo "vysvětli main.c" | tinycode -p -    # prompt ze stdin
 tinycode --profile ollama --model qwen3-coder
 tinycode --model ollama:qwen3.6:35b-a3b-coding-nvfp4   # přepne i profil
 tinycode --mode auto                      # nástroje bez ptaní
+tinycode --github                         # pracuje na issues repozitáře na GitHubu (viz níže)
 tinycode --selftest-tls                   # test HTTPS spojení na api.anthropic.com
 ```
 
@@ -540,6 +541,45 @@ Pak platí:
 `/trust off` režim vypne, `/trust always` složku zapamatuje, `/trust forget` ji odebere.
 `trust_prompt = 0` otázku při startu vypne. `mode = auto` dál schvaluje úplně všechno.
 
+## GitHub: issues a pull requesty (`tinycode --github`)
+
+tinycode umí pracovat na issues repozitáře sám: spustíš ho ve složce repozitáře a necháš běžet.
+
+```sh
+cd ~/projekty/muj-projekt
+tinycode --github           # hlídá, dokud ho nezastavíš (Ctrl-C)
+tinycode --github --once    # podívá se jednou, udělá, co je, a skončí (cron)
+```
+
+Potřebuje `git` a přihlášené [`gh`](https://cli.github.com) (`gh auth login`); vlastní token
+ani veřejnou adresu ne, na GitHub se jen ptá (každých `github_poll` sekund, výchozí 60).
+
+1. **Založíš issue se štítkem `tinycode`** (štítek se při prvním spuštění založí; jiný název:
+   `github_label`). tinycode issue analyzuje – jen čte kód – a rozbor napíše jako komentář.
+2. **Odpovíš komentářem** – rozbor se udělá znovu s celou diskuzí. Komentář začínající
+   **`/implement`** spustí práci (jde napsat i hned do nového issue, pak se rozbor přeskočí).
+3. **Implementace:** z issue a diskuze se udělá plán (`/plan`, druh práce vybere model) a
+   provede se bez schvalování. Výsledek tinycode commitne na větev `tinycode/issue-N`, pushne
+   a otevře pull request s „Closes #N“ a s tím, co plán udělal. Když plán nedoběhl, je to
+   draft a v popisu je, kde skončil.
+4. **Review:** komentáře, review a poznámky k řádkům v tom pull requestu se zapracují stejným
+   způsobem a pushnou jako další commit.
+
+Jak to drží pohromadě:
+
+- **Git a GitHub dělá tinycode pevnými příkazy** (větev, commit, push, PR, komentáře); model
+  dostane jen zadání a pracovní kopii.
+- **Každé issue má vlastní worktree** `.tinycode/work/issue-N` – rozdělaná práce v hlavní
+  složce zůstane nedotčená. Plány jsou vedle (`issue-N.plans`), do commitu se nedostanou a
+  `.tinycode/` se schová před `git status` (`.git/info/exclude`). Po zavření issue se pracovní
+  kopie při dalším startu smaže.
+- **Stav je na GitHubu, ne lokálně:** každý komentář tinycode začíná skrytou značkou
+  `<!-- tinycode seen=… -->`, která říká, na který komentář odpovídá. Po restartu se pozná, co
+  je vyřízené; přerušený plán pokračuje tam, kde přestal.
+- **Počítá se jen to, co napsal přihlášený uživatel** (`gh`): cizí issues a komentáře se
+  ignorují, protože jejich text je pro model zadání.
+- Jedna práce naráz; na macOS se počítač po dobu práce neuspí (`caffeinate`).
+
 ## Testy
 
 ```sh
@@ -555,6 +595,7 @@ takže testy jdou spustit i na samotném G4.
 ```
 main.c        REPL (linenoise), -p režim, signály
 commands.c    slash příkazy, /plan, spouštění skillů
+github.c      tinycode --github: issues → rozbor → plán → pull request (přes gh a git)
 skills.c      načítání SKILL.md, nástroj skill
 taskplan.c    strukturované plány: fáze, kroky, kontrola, JSON/MD, checklist
 agent.c       historie zpráv, agentní smyčka, /goal, /compact, system prompt

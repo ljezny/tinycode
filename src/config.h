@@ -42,6 +42,8 @@ typedef struct {
                               (selftest.png); 0 for models that cannot see images */
     int web_tools;         /* GitHub / web_fetch tools enabled */
     char github_token[256];
+    char github_label[64]; /* tinycode --github: issues with this label are worked on */
+    int github_poll;       /* ...and GitHub is asked every so many seconds */
     int phase_tools_set;   /* phase_tools given in the config */
     int phase_tools;       /* 0 off, 1 filter (enforce on call), 2 hide (also unlisted) */
     char step_context[8];  /* "auto", "keep", "fresh": reset context at plan step ends */
