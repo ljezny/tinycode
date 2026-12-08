@@ -613,6 +613,12 @@ Jak to drží pohromadě:
   je vyřízené; přerušený plán pokračuje tam, kde přestal.
 - **Počítá se jen to, co napsal přihlášený uživatel** (`gh`): cizí issues a komentáře se
   ignorují, protože jejich text je pro model zadání.
+- **Obrázky v issue jdou s analýzou:** když issue nebo autorovy komentáře obsahují obrázky,
+  tinycode si od GitHubu vyžádá vykreslené HTML (`gh api … Accept: application/vnd.github.html+json`),
+  kde mají i soukromé obrázky krátkodobě podepsanou adresu, a stáhne je `curl` (jen https) do
+  `.tinycode/work/issue-N.images`. Modelu se pošlou nejvýš 4 nejnovější, s poznámkou, odkud
+  který je – ale jen když model obrázky umí (Anthropic, nebo `vision` v `/api/show` Ollamy).
+  Jinak model dostane jen poznámku, že tam obrázky jsou, a komentář s analýzou to přizná.
 - Jedna práce naráz; na macOS se počítač po dobu práce neuspí (`caffeinate`).
 
 ## Testy

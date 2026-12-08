@@ -1959,6 +1959,76 @@ check "github: answer on the pull request" has "$T/gh/pr_7.md" 'The changes are 
 check "github: marked with the newest comment" has "$T/gh/pr_7.md" 'seen=2026-01-02T02:00:00Z'
 check "github: one pull request only" [ "$(grep -c 'pr create' "$T/gh/calls")" = 1 ]
 stop_mock
+# images in an issue: GitHub's rendered HTML gives their addresses, they go with the analysis
+setup githubimg
+mkdir -p "$T/bin" "$T/gh"
+cat > "$T/bin/gh" <<'GH'
+#!/bin/sh
+echo "$*" >> "$GH_DIR/calls"
+body=
+prev=
+for a in "$@"; do
+    [ "$prev" = "--body-file" ] && body=$a
+    prev=$a
+done
+case "$*" in
+*"issues/5/comments"*) echo '[{"user":{"login":"me"},"created_at":"2026-01-01T10:00:00Z","body_html":"<p>and this <img src=\"https://private-user-images.githubusercontent.com/2.png?jwt=a&amp;b=c\" alt=\"x\"></p>"},{"user":{"login":"stranger"},"body_html":"<img src=\"https://example.com/evil.png\">"}]'; exit 0 ;;
+*"issues/5"*) echo '{"body_html":"<p>broken: <a href=\"x\"><img src=\"https://private-user-images.githubusercontent.com/1.png?jwt=z\" alt=\"image\"></a></p>"}'; exit 0 ;;
+esac
+case "$1 $2" in
+"api user") echo me ;;
+"api repos/"*) echo "[]" ;;
+"repo view") echo '{"nameWithOwner":"me/proj","defaultBranchRef":{"name":"main"}}' ;;
+"issue list") cat "$GH_DIR/issues.json" ;;
+"pr list") echo "[]" ;;
+"issue comment") cat "$body" >> "$GH_DIR/$1_$3.md" ;;
+esac
+exit 0
+GH
+cat > "$T/bin/curl" <<'CURL'
+#!/bin/sh
+out=
+prev=
+for a in "$@"; do
+    [ "$prev" = "-o" ] && out=$a
+    prev=$a
+done
+echo "$a" >> "$GH_DIR/curl"
+printf '\211PNG\r\n\032\nfake image data' > "$out"
+CURL
+chmod +x "$T/bin/gh" "$T/bin/curl"
+(cd "$T" && git init -q --bare origin.git && cd work && git init -q . &&
+ git symbolic-ref HEAD refs/heads/main && git config user.name Tester &&
+ git config user.email tester@example.invalid && echo hello > hello.txt && git add hello.txt &&
+ git commit -q -m first && git remote add origin "$T/origin.git" && git push -q origin main &&
+ git fetch -q origin) > /dev/null 2>&1
+ISSUE='{"number":5,"title":"Broken screen","body":"broken: ![image](https://github.com/user-attachments/assets/1)","author":{"login":"me"},"comments":[{"author":{"login":"me"},"body":"and this ![x](https://github.com/user-attachments/assets/2)","createdAt":"2026-01-01T10:00:00Z"}]}'
+printf "%s\n" "[$ISSUE]" > "$T/gh/issues.json"
+printf '200\nContent-Type: application/json\n\n{"capabilities":["completion","vision","tools"]}' > "$S/resp_1"
+resp_text "$S/resp_2" "The screen is broken because of X."
+start_mock
+(cd "$T/work" && PATH="$T/bin:$PATH" GH_DIR="$T/gh" HOME="$T/home" NO_COLOR=1 "$TC" --config "$T/cfg" --github --once > "$T/out" 2> "$T/err")
+stop_mock
+check "githubimg: rendered issue asked" has "$T/gh/calls" 'api repos/{owner}/{repo}/issues/5 -H Accept: application/vnd.github.html+json'
+check "githubimg: signed address, unescaped" has "$T/gh/curl" 'jwt=a&b=c'
+check "githubimg: a stranger's image is not fetched" hasnt "$T/gh/curl" 'evil'
+check "githubimg: the model is asked about images" has "$T/log/req_1.head" 'POST /api/show'
+check "githubimg: images sent with the task" [ "$(grep -o '"type":"image"' "$T/log/req_2.json" | wc -l | tr -d ' ')" = 2 ]
+check "githubimg: their order explained" has "$T/log/req_2.json" '2. from a comment of the author (2026-01-01T10:00:00Z)'
+check "githubimg: said so" has "$T/out" '2 images from the issue sent with it'
+check "githubimg: analysis posted" has "$T/gh/issue_5.md" 'broken because of X'
+# a model without vision: the images are not sent, the comment says so
+rm -f "$T/gh/issue_5.md" "$T/gh/curl"
+printf '200\nContent-Type: application/json\n\n{"capabilities":["completion","tools"]}' > "$S/resp_1"
+resp_text "$S/resp_2" "From the text only."
+rm -rf "$T/log"; mkdir -p "$T/log"
+start_mock
+(cd "$T/work" && PATH="$T/bin:$PATH" GH_DIR="$T/gh" HOME="$T/home" NO_COLOR=1 "$TC" --config "$T/cfg" --github --once > "$T/out" 2> "$T/err")
+stop_mock
+check "githubimg: no vision - no images sent" hasnt "$T/log/req_2.json" '"type":"image"'
+check "githubimg: no vision - the model is told" has "$T/log/req_2.json" 'has 2 images you cannot see'
+check "githubimg: no vision - the comment says so" has "$T/gh/issue_5.md" 'The 2 images in the issue were not seen'
+
 # not a repository / no gh: says so
 setup githubno
 start_mock

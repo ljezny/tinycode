@@ -17,8 +17,10 @@
 #include "buf.h"
 #include "compat.h"
 #include "http.h"
+#include "images.h"
 #include "json.h"
 #include "taskplan.h"
+#include "config.h"
 #include "ui.h"
 
 #include <dirent.h>
@@ -419,7 +421,7 @@ static pid_t keep_awake(pid_t pid)
    goes on with the plan a stopped run left in the plans directory). The answer / what the
    plan did comes back in result. */
 static int job(gh_t *g, int kind, const char *wt, const char *plans, const char *text,
-               const char *type, hook_t *hook, buf_t *result)
+               const char *type, const char *images, hook_t *hook, buf_t *result)
 {
     char rpath[1200];
     pid_t pid, awake;
@@ -446,6 +448,13 @@ static int job(gh_t *g, int kind, const char *wt, const char *plans, const char 
             agent_init(&a, &cfg, 0, NULL);
             tc_strlcpy(a.only_groups, "read", sizeof a.only_groups);
             agent_update_tools(&a);
+            while (images && *images) { /* sent with the task */
+                char path[1200];
+                size_t l = strcspn(images, "\n");
+                snprintf(path, sizeof path, "%.*s", (int)l, images);
+                if (*path) agent_attach_image(&a, path);
+                images += l + (images[l] == '\n');
+            }
             rc = agent_user_turn(&a, text);
             t = agent_last_text(&a);
             buf_puts(&out, t);
@@ -559,17 +568,184 @@ static void issue_text(gh_t *g, const json_value *is, buf_t *out)
     buf_free(&d);
 }
 
+/* ---------------- images in an issue ---------------- */
+
+#define ISSUE_IMAGES 4 /* at most this many go to the model, the latest ones */
+
+/* Does the model take images? Anthropic's do; an Ollama model says so in /api/show. */
+static int model_sees_images(gh_t *g)
+{
+    profile_t *p = config_active(g->cfg);
+    const char *hdrs[] = {"Content-Type: application/json", NULL};
+    char url[700], err[256], perr[64];
+    http_response resp;
+    json_value *j, *c;
+    buf_t req;
+    int yes = 0;
+    if (strstr(p->base_url, "anthropic.com")) return 1;
+    snprintf(url, sizeof url, "%s/api/show", p->base_url);
+    buf_init(&req);
+    buf_puts(&req, "{\"model\":");
+    json_write_string(&req, p->model, strlen(p->model));
+    buf_putc(&req, '}');
+    http_response_init(&resp);
+    if (http_request("POST", url, hdrs, req.p, req.len, NULL, NULL, &resp, 10000, err,
+                     sizeof err) == 0 && resp.status == 200 &&
+        (j = json_parse(buf_str(&resp.body), resp.body.len, perr, sizeof perr)) != NULL) {
+        for (c = json_get(j, "capabilities") ? json_get(j, "capabilities")->u.kids.head : NULL;
+             c; c = c->next)
+            if (c->type == JSON_STRING && !strcmp(c->u.str.s, "vision")) yes = 1;
+        json_free(j);
+    }
+    http_response_free(&resp);
+    buf_free(&req);
+    return yes;
+}
+
+static int has_image_ref(const char *md)
+{
+    return strstr(md, "![") || strstr(md, "<img") || strstr(md, "user-attachments/assets");
+}
+
+/* The src of every <img> in GitHub's rendered HTML (private images there carry a short-lived
+   signed address, so no login is needed to fetch them), appended to urls one per line. */
+static int img_srcs(const char *html, const char *where, buf_t *urls)
+{
+    const char *p = html;
+    int n = 0;
+    while ((p = strstr(p, "<img")) != NULL) {
+        const char *end = strchr(p, '>'), *src = strstr(p, " src=\"");
+        p += 4;
+        if (!end || !src || src > end) continue;
+        src += 6;
+        {
+            const char *q = strchr(src, '"');
+            buf_t u;
+            if (!q || q > end || strncmp(src, "https://", 8) != 0) continue;
+            buf_init(&u);
+            for (; src < q; src++) { /* &amp; and friends in an attribute */
+                if (!strncmp(src, "&amp;", 5)) { buf_putc(&u, '&'); src += 4; }
+                else if (!strncmp(src, "&quot;", 6)) { buf_putc(&u, '"'); src += 5; }
+                else if (*src == '\n' || *src == ' ') break;
+                else buf_putc(&u, *src);
+            }
+            buf_printf(urls, "%s\t%s\n", where, buf_str(&u));
+            buf_free(&u);
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The images of the issue and of its author's comments, downloaded next to the working copy.
+   paths gets the files (one per line), list a numbered description for the task. */
+static int issue_images(gh_t *g, const json_value *is, const char *wt, buf_t *paths,
+                        buf_t *list)
+{
+    int num = (int)json_get_num(is, "number", 0), n = 0, any = 0, k, total;
+    const json_value *c;
+    char api[200], dir[1200], perr[64];
+    buf_t out, urls;
+    json_value *j;
+
+    any = has_image_ref(json_get_str(is, "body", ""));
+    for (c = json_get(is, "comments") ? json_get(is, "comments")->u.kids.head : NULL; c;
+         c = c->next)
+        if (!marked(json_get_str(c, "body", "")) && !strcmp(login_of(c, "author"), g->me) &&
+            has_image_ref(json_get_str(c, "body", "")))
+            any = 1;
+    if (!any) return 0;
+
+    buf_init(&out);
+    buf_init(&urls);
+    snprintf(api, sizeof api, "repos/{owner}/{repo}/issues/%d", num);
+    g_quiet = 1;
+    if (run(g->root, &out, "gh", "api", api, "-H", "Accept: application/vnd.github.html+json",
+            NULL) == 0 && (j = json_parse(buf_str(&out), out.len, perr, sizeof perr)) != NULL) {
+        img_srcs(json_get_str(j, "body_html", ""), "the issue description", &urls);
+        json_free(j);
+    }
+    buf_reset(&out);
+    snprintf(api, sizeof api, "repos/{owner}/{repo}/issues/%d/comments?per_page=100", num);
+    if (run(g->root, &out, "gh", "api", api, "-H", "Accept: application/vnd.github.html+json",
+            NULL) == 0 && (j = json_parse(buf_str(&out), out.len, perr, sizeof perr)) != NULL) {
+        for (c = j->type == JSON_ARRAY ? j->u.kids.head : NULL; c; c = c->next) {
+            char where[120];
+            if (strcmp(login_of(c, "user"), g->me) != 0) continue;
+            snprintf(where, sizeof where, "a comment of the author (%.40s)",
+                     json_get_str(c, "created_at", ""));
+            img_srcs(json_get_str(c, "body_html", ""), where, &urls);
+        }
+        json_free(j);
+    }
+    g_quiet = 0;
+
+    snprintf(dir, sizeof dir, "%s.images", wt);
+    run(NULL, NULL, "rm", "-rf", dir, NULL);
+    {
+        char probe[1300];
+        snprintf(probe, sizeof probe, "%s/x", dir);
+        tc_mkdirs_for(probe);
+    }
+    {   /* the latest ones */
+        const char *u = buf_str(&urls);
+        for (total = 0, k = 0; u[k]; k++)
+            if (u[k] == '\n') total++;
+        for (k = 0; *u; k++) {
+            const char *nl = strchr(u, '\n'), *tab = strchr(u, '\t');
+            char where[160], url[4096], path[1300], typed[1310];
+            if (!nl || !tab || tab > nl) break;
+            if (k >= total - ISSUE_IMAGES) {
+                snprintf(where, sizeof where, "%.*s", (int)(tab - u), u);
+                snprintf(url, sizeof url, "%.*s", (int)(nl - tab - 1), tab + 1);
+                snprintf(path, sizeof path, "%s/image-%d", dir, k + 1);
+                g_quiet = 1;
+                if (run(NULL, NULL, "curl", "-sfL", "--proto", "=https", "--max-time", "60",
+                        "--max-filesize", "20971520", "-o", path, url, NULL) == 0 &&
+                    image_file_ok(path)) {
+                    char *data;
+                    size_t len = 0;
+                    const char *mime, *ext;
+                    data = tc_read_file(path, &len);
+                    mime = data ? image_mime((const unsigned char *)data, len) : NULL;
+                    ext = !mime ? "img" : strstr(mime, "png") ? "png" : strstr(mime, "gif") ? "gif"
+                        : strstr(mime, "webp") ? "webp" : "jpg";
+                    free(data);
+                    snprintf(typed, sizeof typed, "%s.%s", path, ext);
+                    if (rename(path, typed) == 0) {
+                        n++;
+                        buf_printf(paths, "%s\n", typed);
+                        buf_printf(list, "%d. from %s\n", n, where);
+                    }
+                } else {
+                    remove(path);
+                    ui_info("[github: issue #%d - an image could not be downloaded]", num);
+                }
+                g_quiet = 0;
+            }
+            u = nl + 1;
+        }
+        if (total > ISSUE_IMAGES)
+            buf_printf(list, "(%d older images of the issue are left out)\n",
+                       total - ISSUE_IMAGES);
+    }
+    buf_free(&out);
+    buf_free(&urls);
+    return n;
+}
+
 static void do_analyse(gh_t *g, const json_value *is, const char *seen)
 {
-    int num = (int)json_get_num(is, "number", 0), st;
+    int num = (int)json_get_num(is, "number", 0), st, nimg = 0, blind = 0;
     char wt[1100];
-    buf_t text, res, c;
+    buf_t text, res, c, paths;
 
     ui_info("[github: issue #%d - analysing: %s]", num, json_get_str(is, "title", ""));
     if (wt_prepare(g, num, wt, sizeof wt) != 0) return;
     buf_init(&text);
     buf_init(&res);
     buf_init(&c);
+    buf_init(&paths);
     buf_puts(&text,
              "Analyse the GitHub issue below. Do not change any file.\n"
              "First look at the code that matters: search for it, then read only the parts "
@@ -581,8 +757,32 @@ static void do_analyse(gh_t *g, const json_value *is, const char *seen)
              "Your last message is posted to the issue as a comment exactly as you write it, "
              "so write that comment (Markdown) and nothing else.\n\n");
     issue_text(g, is, &text);
-    st = job(g, JOB_ANALYSE, wt, "", buf_str(&text), "", NULL, &res);
+    {   /* screenshots and pictures in the issue */
+        buf_t list;
+        buf_init(&list);
+        nimg = issue_images(g, is, wt, &paths, &list);
+        if (nimg && model_sees_images(g)) {
+            ui_info("[github: issue #%d - %d image%s from the issue sent with it]", num, nimg,
+                    nimg > 1 ? "s" : "");
+            buf_printf(&text, "\nThe images of the issue are attached to this message, in "
+                              "this order:\n%s", buf_str(&list));
+        } else if (nimg) {
+            ui_info("[github: issue #%d - %d image%s in the issue, but the model does not take "
+                    "images]", num, nimg, nimg > 1 ? "s" : "");
+            buf_printf(&text, "\nThe issue has %d image%s you cannot see (this model does not "
+                              "take images). Work from the text, and if the image matters, "
+                              "ask the author to describe it.\n", nimg, nimg > 1 ? "s" : "");
+            buf_reset(&paths);
+            blind = nimg;
+        }
+        buf_free(&list);
+    }
+    st = job(g, JOB_ANALYSE, wt, "", buf_str(&text), "", buf_str(&paths), NULL, &res);
     if (st == ST_OK) {
+        if (blind)
+            buf_printf(&res, "\n\n*The %d image%s in the issue %s not seen: the model `%s` "
+                             "does not take images.*", blind, blind > 1 ? "s" : "",
+                       blind > 1 ? "were" : "was", config_active(g->cfg)->model);
         buf_printf(&c, "%s\n\n---\n*Comment to refine this analysis, or write `/implement` and "
                        "tinycode makes the change and opens a pull request.*", buf_str(&res));
         post(g, "issue", num, seen, buf_str(&c));
@@ -593,6 +793,7 @@ static void do_analyse(gh_t *g, const json_value *is, const char *seen)
     buf_free(&text);
     buf_free(&res);
     buf_free(&c);
+    buf_free(&paths);
 }
 
 /* Directory for the plans of one piece of work (outside the working copy, so they are
@@ -663,7 +864,7 @@ static void do_implement(gh_t *g, const json_value *is, const char *seen)
     hook.owns_pr = 1;
     hook.title = title;
     hook.wt = wt;
-    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), type, &hook, &res);
+    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), type, NULL, &hook, &res);
     if (st == ST_INTR) goto out;
 
     /* what the steps left uncommitted, then the pull request gets its final state */
@@ -832,7 +1033,7 @@ static void do_revise(gh_t *g, const json_value *pr, int issue, const char *feed
     run(wt, &out, "git", "rev-parse", "HEAD", NULL);
     trim(&out);
     tc_strlcpy(start, buf_str(&out), sizeof start);
-    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), type, &hook, &res);
+    st = job(g, JOB_PLAN, wt, plans, buf_str(&text), type, NULL, &hook, &res);
     if (st == ST_INTR) goto out;
 
     buf_printf(&c, "Changes after the review of #%d", num);
@@ -945,6 +1146,8 @@ static void cleanup(gh_t *g)
             snprintf(br, sizeof br, BRANCH "%d", num);
             run(g->root, NULL, "git", "worktree", "remove", "--force", wt, NULL);
             run(g->root, NULL, "git", "branch", "-D", br, NULL);
+            run(g->root, NULL, "rm", "-rf", plans, NULL);
+            snprintf(plans, sizeof plans, "%s.images", wt);
             run(g->root, NULL, "rm", "-rf", plans, NULL);
             g_quiet = 0;
             ui_info("[github: issue #%d is closed - its working copy is removed]", num);
